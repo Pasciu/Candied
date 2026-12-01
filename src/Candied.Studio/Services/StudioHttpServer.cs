@@ -60,6 +60,7 @@ internal sealed class StudioHttpServer : IDisposable
         _controller = controller ?? throw new ArgumentNullException(nameof(controller));
 
         _controller.ProcessExited += OnTargetProcessExited;
+        _viewModel.SessionStateChanged += WriteCurrentSession;
     }
 
     public void Start()
@@ -168,6 +169,18 @@ internal sealed class StudioHttpServer : IDisposable
             if (req.HttpMethod == "POST" && path == "/input")
             {
                 await HandlePostInputAsync(req, resp, ct).ConfigureAwait(false);
+                return;
+            }
+
+            if (req.HttpMethod == "POST" && path == "/human-task")
+            {
+                await HandlePostHumanTaskAsync(req, resp, ct).ConfigureAwait(false);
+                return;
+            }
+
+            if (req.HttpMethod == "POST" && path == "/clip")
+            {
+                await HandlePostClipAsync(req, resp, ct).ConfigureAwait(false);
                 return;
             }
 
@@ -303,7 +316,7 @@ internal sealed class StudioHttpServer : IDisposable
 
             await _viewModel.ApplyLaunchSpecAsync(resolvedSpec);
             await _viewModel.StartTargetAsync();
-        });
+        }).Task.Unwrap().ConfigureAwait(false);
 
         WriteCurrentSession();
         await HandleGetStatusAsync(resp, ct).ConfigureAwait(false);
@@ -314,7 +327,7 @@ internal sealed class StudioHttpServer : IDisposable
         await Application.Current.Dispatcher.InvokeAsync(async () =>
         {
             await _viewModel.StopTargetAsync();
-        });
+        }).Task.Unwrap().ConfigureAwait(false);
 
         WriteCurrentSession();
 
@@ -390,6 +403,24 @@ internal sealed class StudioHttpServer : IDisposable
             return;
         }
 
+        if (_viewModel.IsHumanTaskActive)
+        {
+            var busyResp = new VisionInputResponse
+            {
+                Success = false,
+                Channel = VisionConstants.ChannelPointer,
+                Action = "blocked",
+                Message = "A Human Co-Pilot task is currently active in Candied Studio; physical controls belong exclusively to the user."
+            };
+            byte[] busyBytes = Encoding.UTF8.GetBytes(JsonLite.Serialize(busyResp));
+            resp.StatusCode = (int)HttpStatusCode.Conflict;
+            resp.ContentType = "application/json";
+            resp.ContentLength64 = busyBytes.Length;
+            await resp.OutputStream.WriteAsync(busyBytes, ct).ConfigureAwait(false);
+            resp.Close();
+            return;
+        }
+
         using var reader = new StreamReader(req.InputStream, req.ContentEncoding);
         string body = await reader.ReadToEndAsync(ct).ConfigureAwait(false);
         var inputReq = JsonLite.DeserializeInputRequest(body);
@@ -404,6 +435,14 @@ internal sealed class StudioHttpServer : IDisposable
             if (sensorRes.IsSuccess)
             {
                 inputResp = sensorRes.Value;
+                if (string.Equals(inputReq.Action, "isolate", StringComparison.OrdinalIgnoreCase))
+                {
+                    Application.Current?.Dispatcher.Invoke(() => _viewModel.IsVirtualMouseIsolated = true);
+                }
+                else if (string.Equals(inputReq.Action, "release_isolation", StringComparison.OrdinalIgnoreCase))
+                {
+                    Application.Current?.Dispatcher.Invoke(() => _viewModel.IsVirtualMouseIsolated = false);
+                }
             }
             else
             {
@@ -417,6 +456,120 @@ internal sealed class StudioHttpServer : IDisposable
 
         byte[] outBytes = Encoding.UTF8.GetBytes(JsonLite.Serialize(inputResp));
         resp.StatusCode = inputResp.Success ? (int)HttpStatusCode.OK : (int)HttpStatusCode.BadRequest;
+        resp.ContentType = "application/json";
+        resp.ContentLength64 = outBytes.Length;
+        await resp.OutputStream.WriteAsync(outBytes, ct).ConfigureAwait(false);
+        resp.Close();
+    }
+
+    private async Task HandlePostHumanTaskAsync(HttpListenerRequest req, HttpListenerResponse resp, CancellationToken ct)
+    {
+        if (!_controller.IsRunning)
+        {
+            resp.StatusCode = (int)HttpStatusCode.Conflict;
+            byte[] err = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { error = "No target window is currently running." }, JsonOptions));
+            resp.ContentType = "application/json";
+            resp.ContentLength64 = err.Length;
+            await resp.OutputStream.WriteAsync(err, ct).ConfigureAwait(false);
+            resp.Close();
+            return;
+        }
+
+        using var reader = new StreamReader(req.InputStream, req.ContentEncoding);
+        string body = await reader.ReadToEndAsync(ct).ConfigureAwait(false);
+        var taskReq = JsonSerializer.Deserialize<HumanTaskRequest>(body, JsonOptions)
+            ?? new HumanTaskRequest("Test richiesto dall'Agente IA", "Esegui l'azione nel gioco e premi Fatto.");
+
+        Application.Current?.Dispatcher.Invoke(() =>
+        {
+            if (Application.Current.MainWindow is MainWindow mw && mw.WindowState == WindowState.Minimized)
+            {
+                mw.WindowState = WindowState.Normal;
+            }
+        });
+
+        var result = await _viewModel.ExecuteHumanTaskAsync(taskReq, ct).ConfigureAwait(false);
+        var b64List = new System.Collections.Generic.List<string>(result.CapturedScreenshotsPng.Count);
+        foreach (byte[] png in result.CapturedScreenshotsPng)
+        {
+            if (png.Length > 0)
+            {
+                b64List.Add(Convert.ToBase64String(png));
+            }
+        }
+
+        var wireDto = new
+        {
+            status = result.Status,
+            userNotes = result.UserNotes,
+            screenshotsBase64 = b64List,
+            activeVisionTier = result.ActiveVisionTier,
+            elapsedMs = result.ElapsedMs
+        };
+
+        byte[] outBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(wireDto, JsonOptions));
+        resp.StatusCode = (int)HttpStatusCode.OK;
+        resp.ContentType = "application/json";
+        resp.ContentLength64 = outBytes.Length;
+        await resp.OutputStream.WriteAsync(outBytes, ct).ConfigureAwait(false);
+        resp.Close();
+    }
+
+    private async Task HandlePostClipAsync(HttpListenerRequest req, HttpListenerResponse resp, CancellationToken ct)
+    {
+        if (!_controller.IsRunning)
+        {
+            resp.StatusCode = (int)HttpStatusCode.Conflict;
+            byte[] err = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { error = "No target window is currently running." }, JsonOptions));
+            resp.ContentType = "application/json";
+            resp.ContentLength64 = err.Length;
+            await resp.OutputStream.WriteAsync(err, ct).ConfigureAwait(false);
+            resp.Close();
+            return;
+        }
+
+        using var reader = new StreamReader(req.InputStream, req.ContentEncoding);
+        string body = await reader.ReadToEndAsync(ct).ConfigureAwait(false);
+        var clipReq = string.IsNullOrWhiteSpace(body)
+            ? new ClipCaptureRequest()
+            : (JsonSerializer.Deserialize<ClipCaptureRequest>(body, JsonOptions) ?? new ClipCaptureRequest());
+
+        var clip = await _viewModel.CaptureClipDataAsync(clipReq, ct).ConfigureAwait(false);
+        if (clip == null || clip.ContactSheetPng.Length == 0)
+        {
+            resp.StatusCode = (int)HttpStatusCode.ServiceUnavailable;
+            byte[] err = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { error = "Failed to capture clip frames from active target." }, JsonOptions));
+            resp.ContentType = "application/json";
+            resp.ContentLength64 = err.Length;
+            await resp.OutputStream.WriteAsync(err, ct).ConfigureAwait(false);
+            resp.Close();
+            return;
+        }
+
+        var frameDtos = new System.Collections.Generic.List<object>(clip.Frames.Count);
+        foreach (var f in clip.Frames)
+        {
+            frameDtos.Add(new
+            {
+                pngBase64 = Convert.ToBase64String(f.PngBytes),
+                offsetMs = f.OffsetMs,
+                label = f.Label
+            });
+        }
+
+        var wireDto = new
+        {
+            contactSheetBase64 = Convert.ToBase64String(clip.ContactSheetPng),
+            frames = frameDtos,
+            tileColumns = clip.TileColumns,
+            width = clip.Width,
+            height = clip.Height,
+            sourceTier = clip.SourceTier,
+            spanMs = clip.SpanMs
+        };
+
+        byte[] outBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(wireDto, JsonOptions));
+        resp.StatusCode = (int)HttpStatusCode.OK;
         resp.ContentType = "application/json";
         resp.ContentLength64 = outBytes.Length;
         await resp.OutputStream.WriteAsync(outBytes, ct).ConfigureAwait(false);
@@ -522,6 +675,7 @@ internal sealed class StudioHttpServer : IDisposable
         if (!_isDisposed)
         {
             _controller.ProcessExited -= OnTargetProcessExited;
+            _viewModel.SessionStateChanged -= WriteCurrentSession;
             _cts?.Cancel();
             try
             {

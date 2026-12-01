@@ -80,7 +80,7 @@ public sealed record LogEntry(
 public sealed record ProvisioningSpec(
     string? TargetVersion = null,
     bool ForceReinstall = false,
-    bool EnableConsoleLogging = true
+    bool EnableConsoleLogging = false
 );
 
 public sealed record ProvisioningReport(

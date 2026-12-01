@@ -19,6 +19,7 @@ public sealed class UnityMonoVisionSensorPlugin : BaseUnityPlugin
     private MainThreadDispatcher? _dispatcher;
     private VisionHttpServer? _server;
     private IdleTracker? _idleTracker;
+    private int _ticksSinceAwake;
 
     private void Awake()
     {
@@ -58,6 +59,15 @@ public sealed class UnityMonoVisionSensorPlugin : BaseUnityPlugin
 
     private void Update()
     {
+        if (_server != null && _ticksSinceAwake <= 120)
+        {
+            _ticksSinceAwake++;
+            if (_ticksSinceAwake == 5 || _ticksSinceAwake == 60 || _ticksSinceAwake == 120)
+            {
+                InputDispatcher.EnsureNativeUnityWindowActive();
+            }
+        }
+
         VirtualInputDeviceManager.OnFrameUpdate();
         _dispatcher?.ProcessQueue();
         _idleTracker?.OnFrameUpdate();
@@ -65,6 +75,7 @@ public sealed class UnityMonoVisionSensorPlugin : BaseUnityPlugin
 
     private void OnDestroy()
     {
+        VirtualInputDeviceManager.Shutdown();
         try
         {
             _server?.Stop();

@@ -141,6 +141,7 @@ public sealed class AgentWorkbenchService
     public async Task<string> InspectTargetAsync(
         string targetPath,
         string? runnerPath = null,
+        bool includeAuxiliaryModules = false,
         CancellationToken ct = default)
     {
         var inspectRes = await ResolveAndInspectAsync(targetPath, runnerPath, ct).ConfigureAwait(false);
@@ -155,10 +156,19 @@ public sealed class AgentWorkbenchService
         var guide = _platformGuideProviders.FirstOrDefault(g =>
             string.Equals(g.PlatformId, target.PlatformId, StringComparison.OrdinalIgnoreCase))?.GetGuide();
 
+        bool missingSensorWithInstalledLoader =
+            target.ModLoader.IsInstalled &&
+            target.Metadata.TryGetValue("hasVisionSensor", out var hasSensorVal) &&
+            string.Equals(hasSensorVal, "false", StringComparison.OrdinalIgnoreCase);
+
         string nextStep;
         if (target.Capabilities.Contains(PlatformCapability.EnvironmentSetup) && !target.ModLoader.IsInstalled)
         {
             nextStep = "Mod loader is not installed. Call 'setup' to provision the runtime loader and Vision sensor.";
+        }
+        else if (missingSensorWithInstalledLoader && string.Equals(target.PlatformId, "unity.mono", StringComparison.OrdinalIgnoreCase))
+        {
+            nextStep = "Mod loader is already installed, but the Tier 2 Vision sensor is missing. Call 'unity-install-sensor' to deploy it without overwriting BepInEx.";
         }
         else if (target.Capabilities.Contains(PlatformCapability.CodeKnowledge) && target.CodeModules.Count > 0)
         {
@@ -169,6 +179,17 @@ public sealed class AgentWorkbenchService
         {
             nextStep = "Call 'game-launch' to host the window in Candied Studio and inspect it via 'screenshot' and 'send-input'.";
         }
+
+        var relevantModules = includeAuxiliaryModules
+            ? target.CodeModules
+            : target.CodeModules.Where(m => m.Tier != CodeModuleTier.AuxiliaryOrThirdParty).ToList();
+
+        if (relevantModules.Count == 0 && target.CodeModules.Count > 0)
+        {
+            relevantModules = target.CodeModules;
+        }
+
+        int omittedAuxiliaryCount = Math.Max(0, target.CodeModules.Count - relevantModules.Count);
 
         return JsonSerializer.Serialize(new
         {
@@ -184,7 +205,7 @@ public sealed class AgentWorkbenchService
             runtimeFramework = target.RuntimeFramework,
             modLoader = target.ModLoader,
             capabilities = target.Capabilities.Select(c => c.ToString()),
-            modules = target.CodeModules.Select(m => new
+            modules = relevantModules.Select(m => new
             {
                 name = m.Name,
                 fullPath = m.FullPath,
@@ -193,6 +214,7 @@ public sealed class AgentWorkbenchService
                 reason = m.Reason,
                 isExtracted = m.IsExtracted
             }),
+            auxiliaryModulesOmittedCount = omittedAuxiliaryCount,
             metadata = target.Metadata,
             warnings = target.Warnings,
             platformGuide = guide?.MarkdownContent,
@@ -204,7 +226,7 @@ public sealed class AgentWorkbenchService
         string? targetPath = null,
         string? runnerPath = null,
         bool forceReinstall = false,
-        bool enableConsoleLogging = true,
+        bool enableConsoleLogging = false,
         CancellationToken ct = default)
     {
         var loc = await ResolveTargetLocationAsync(targetPath, runnerPath, ct).ConfigureAwait(false);
@@ -290,7 +312,7 @@ public sealed class AgentWorkbenchService
             return SerializeError("ExtractCodeModuleUseCase is not configured.");
         }
 
-        string cleanModule = Path.GetFileNameWithoutExtension(moduleName.Trim());
+        string cleanModule = StripKnownBinaryExtension(moduleName.Trim());
         var res = await _extractCodeUseCase.ExecuteAsync(
             loc.Value.TargetPath,
             loc.Value.RunnerPath,
@@ -478,18 +500,23 @@ public sealed class AgentWorkbenchService
         string? sourceFilePath = ResolveExtractedSourcePath(_activeTarget?.Name, detail.ModuleName, detail.RelativeSourcePath);
 
         IReadOnlyList<string> fieldSignatures = detail.FieldSignatures;
+        IReadOnlyList<string> propertySignatures = detail.PropertySignatures ?? Array.Empty<string>();
         IReadOnlyList<string> methodSignatures = detail.MethodSignatures;
         string? rawSourceCode = detail.RawSourceCode;
+        bool matchedInMethodBody = false;
 
         if (!string.IsNullOrWhiteSpace(memberFilter))
         {
             string trimmed = memberFilter.Trim();
             fieldSignatures = fieldSignatures.Where(f => f.Contains(trimmed, StringComparison.OrdinalIgnoreCase)).ToList();
+            propertySignatures = propertySignatures.Where(p => p.Contains(trimmed, StringComparison.OrdinalIgnoreCase)).ToList();
             methodSignatures = methodSignatures.Where(m => m.Contains(trimmed, StringComparison.OrdinalIgnoreCase)).ToList();
 
             if (!signaturesOnly && !string.IsNullOrEmpty(rawSourceCode))
             {
-                rawSourceCode = TypeMemberSourceExtractor.ExtractMatchingMembers(rawSourceCode, trimmed);
+                var (extracted, bodyFallback) = TypeMemberSourceExtractor.ExtractMatchingMembersWithScope(rawSourceCode, trimmed);
+                rawSourceCode = extracted;
+                matchedInMethodBody = bodyFallback;
             }
         }
 
@@ -504,10 +531,12 @@ public sealed class AgentWorkbenchService
             type = new
             {
                 fullName = detail.FullName,
+                kind = detail.Kind.ToString().ToLowerInvariant(),
                 @namespace = detail.Namespace,
                 baseType = detail.BaseType,
                 interfaces = detail.Interfaces,
                 fieldSignatures,
+                propertySignatures,
                 methodSignatures,
                 rawSourceCode,
                 moduleName = detail.ModuleName,
@@ -515,7 +544,8 @@ public sealed class AgentWorkbenchService
             },
             sourceFilePath,
             signaturesOnly,
-            memberFilter
+            memberFilter,
+            matchedInMethodBody
         }, JsonOptions);
     }
 
@@ -811,10 +841,13 @@ public sealed class AgentWorkbenchService
         }
 
         var hints = res.Value.ResolutionHints;
+        int errorCount = res.Value.Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Error);
+        int warningCount = res.Value.Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Warning);
+
         string nextStep;
         if (res.Value.IsSuccess)
         {
-            nextStep = "Build succeeded and artifacts deployed! Launch via 'game-launch' and check 'logs' or 'screenshot' to verify.";
+            nextStep = "Build succeeded and artifacts deployed! Launch via 'game-launch' and verify with 'screenshot', 'capture-clip', or 'request-human-action'.";
         }
         else if (hints != null && hints.Count > 0)
         {
@@ -822,14 +855,29 @@ public sealed class AgentWorkbenchService
         }
         else
         {
-            nextStep = $"Build failed with {res.Value.Diagnostics.Count} diagnostics. Fix the errors and run 'build' again.";
+            nextStep = $"Build failed with {errorCount} error(s). Fix the reported diagnostics and run 'build' again.";
+        }
+
+        string? failureOutputTail = null;
+        if (!res.Value.IsSuccess && !string.IsNullOrWhiteSpace(res.Value.RawOutput))
+        {
+            var outLines = res.Value.RawOutput.Split(["\r\n", "\r", "\n"], StringSplitOptions.RemoveEmptyEntries);
+            failureOutputTail = string.Join(Environment.NewLine, outLines.TakeLast(30));
         }
 
         return JsonSerializer.Serialize(new
         {
             success = true,
-            report = res.Value,
-            resolutionHints = hints,
+            report = new
+            {
+                isSuccess = res.Value.IsSuccess,
+                exitCode = res.Value.ExitCode,
+                errorCount,
+                warningCount,
+                diagnostics = res.Value.Diagnostics,
+                resolutionHints = hints,
+                rawOutputTail = failureOutputTail
+            },
             nextSuggestedStep = nextStep
         }, JsonOptions);
     }
@@ -1337,8 +1385,15 @@ public sealed class AgentWorkbenchService
         }
         else if (_studioClient != null)
         {
-            usedTier = VisionTier.BaseWindow;
+            var stRes = await _studioClient.GetStatusAsync(ct).ConfigureAwait(false);
+            usedTier = stRes.IsSuccess && stRes.Value.ActiveVisionTier != VisionTier.None
+                ? stRes.Value.ActiveVisionTier
+                : VisionTier.BaseWindow;
             dispatchRes = await _studioClient.SendInputAsync(request, ct).ConfigureAwait(false);
+            if (dispatchRes.IsSuccess && dispatchRes.Value.Message.Contains("CandiedVirtual", StringComparison.OrdinalIgnoreCase))
+            {
+                usedTier = VisionTier.SensorBridge;
+            }
         }
         else
         {
@@ -1404,12 +1459,24 @@ public sealed class AgentWorkbenchService
         CancellationToken ct = default)
     {
         string targetName = await ResolveTargetNameForControlsAsync(targetPath, runnerPath, ct).ConfigureAwait(false);
-        string profilePath = _storageLayout.GetControlProfilePath(targetName);
+        string profilePath = Path.GetFullPath(_storageLayout.GetControlProfilePath(targetName));
 
         GameControlProfile? profile = null;
         if (_controlProfileStore != null)
         {
             profile = await _controlProfileStore.LoadProfileAsync(profilePath, ct).ConfigureAwait(false);
+            if (profile == null && (!string.IsNullOrWhiteSpace(targetPath) || !string.IsNullOrWhiteSpace(_activeTargetPath)))
+            {
+                string effectiveTarget = !string.IsNullOrWhiteSpace(targetPath) ? targetPath! : _activeTargetPath!;
+                var inspected = await ResolveAndInspectAsync(effectiveTarget, runnerPath ?? _activeRunnerPath, ct).ConfigureAwait(false);
+                if (inspected.IsSuccess)
+                {
+                    SetActiveTarget(inspected.Value);
+                    targetName = inspected.Value.Name;
+                    profilePath = Path.GetFullPath(_storageLayout.GetControlProfilePath(targetName));
+                    profile = await _controlProfileStore.LoadProfileAsync(profilePath, ct).ConfigureAwait(false);
+                }
+            }
         }
 
         return JsonSerializer.Serialize(new
@@ -1442,7 +1509,7 @@ public sealed class AgentWorkbenchService
         }
 
         string targetName = await ResolveTargetNameForControlsAsync(targetPath, runnerPath, ct).ConfigureAwait(false);
-        string profilePath = _storageLayout.GetControlProfilePath(targetName);
+        string profilePath = Path.GetFullPath(_storageLayout.GetControlProfilePath(targetName));
 
         var updated = await _controlProfileStore.MergeAndSaveActionsAsync(
             profilePath,
@@ -1537,34 +1604,59 @@ public sealed class AgentWorkbenchService
             }
         }
 
-        // Tier 1 BaseWindow visual frame-diff idle wait
+        // Tier 1 BaseWindow visual frame-diff idle wait (strictly bounded by clampedTimeout)
         var sw = Stopwatch.StartNew();
         int clampedTimeout = Math.Clamp(timeoutMs, 200, 15000);
-        while (sw.ElapsedMilliseconds < clampedTimeout && !ct.IsCancellationRequested)
-        {
-            var f1 = await CaptureFrameInternalAsync(port, token, ct).ConfigureAwait(false);
-            if (f1.IsFailure)
-            {
-                return JsonSerializer.Serialize(new
-                {
-                    success = false,
-                    error = f1.Error.Message,
-                    suggestion = f1.Error.Suggestion
-                }, JsonOptions);
-            }
+        using var boundedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        boundedCts.CancelAfter(clampedTimeout);
 
-            await Task.Delay(180, ct).ConfigureAwait(false);
-            var f2 = await CaptureFrameInternalAsync(port, token, ct).ConfigureAwait(false);
-            if (f2.IsSuccess && PurePngDecoder.CalculateDiffPercentage(f1.Value.PngBytes, f2.Value.PngBytes) < 0.25)
+        try
+        {
+            while (sw.ElapsedMilliseconds < clampedTimeout && !boundedCts.IsCancellationRequested)
             {
-                return JsonSerializer.Serialize(new
+                var f1 = await CaptureFrameInternalAsync(port, token, boundedCts.Token).ConfigureAwait(false);
+                if (f1.IsFailure)
                 {
-                    success = true,
-                    visionTier = VisionTier.BaseWindow.ToString(),
-                    idleReached = true,
-                    elapsedMs = sw.ElapsedMilliseconds
-                }, JsonOptions);
+                    if (boundedCts.IsCancellationRequested && !ct.IsCancellationRequested)
+                    {
+                        break;
+                    }
+
+                    return JsonSerializer.Serialize(new
+                    {
+                        success = false,
+                        error = f1.Error.Message,
+                        suggestion = f1.Error.Suggestion
+                    }, JsonOptions);
+                }
+
+                long remainingMs = clampedTimeout - sw.ElapsedMilliseconds;
+                if (remainingMs <= 40)
+                {
+                    break;
+                }
+
+                await Task.Delay((int)Math.Min(160, remainingMs), boundedCts.Token).ConfigureAwait(false);
+                if (sw.ElapsedMilliseconds >= clampedTimeout)
+                {
+                    break;
+                }
+
+                var f2 = await CaptureFrameInternalAsync(port, token, boundedCts.Token).ConfigureAwait(false);
+                if (f2.IsSuccess && PurePngDecoder.CalculateDiffPercentage(f1.Value.PngBytes, f2.Value.PngBytes) < 0.25)
+                {
+                    return JsonSerializer.Serialize(new
+                    {
+                        success = true,
+                        visionTier = VisionTier.BaseWindow.ToString(),
+                        idleReached = true,
+                        elapsedMs = sw.ElapsedMilliseconds
+                    }, JsonOptions);
+                }
             }
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
         }
 
         return JsonSerializer.Serialize(new
@@ -1572,7 +1664,172 @@ public sealed class AgentWorkbenchService
             success = true,
             visionTier = VisionTier.BaseWindow.ToString(),
             idleReached = false,
-            elapsedMs = sw.ElapsedMilliseconds
+            elapsedMs = Math.Min(sw.ElapsedMilliseconds, clampedTimeout)
+        }, JsonOptions);
+    }
+
+    public async Task<string> RequestHumanActionAsync(
+        string title,
+        string instructions,
+        IReadOnlyList<string>? checklist = null,
+        int timeoutSeconds = 300,
+        bool autoCaptureOnComplete = true,
+        CancellationToken ct = default)
+    {
+        if (_studioClient == null)
+        {
+            return SerializeError("Studio host client is not configured.");
+        }
+
+        if (string.IsNullOrWhiteSpace(instructions))
+        {
+            return SerializeError("Parameter 'instructions' cannot be empty.");
+        }
+
+        string effectiveTitle = string.IsNullOrWhiteSpace(title) ? "Verifica Mod in Gioco" : title.Trim();
+        var req = new HumanTaskRequest(
+            Title: effectiveTitle,
+            Instructions: instructions.Trim(),
+            Checklist: checklist,
+            TimeoutSeconds: Math.Clamp(timeoutSeconds <= 0 ? 300 : timeoutSeconds, 10, 1800),
+            AutoCaptureOnComplete: autoCaptureOnComplete);
+
+        var res = await _studioClient.RequestHumanActionAsync(req, ct).ConfigureAwait(false);
+        if (res.IsFailure)
+        {
+            return JsonSerializer.Serialize(new
+            {
+                success = false,
+                code = res.Error.Code,
+                error = res.Error.Message,
+                suggestion = res.Error.Suggestion
+            }, JsonOptions);
+        }
+
+        var savedPaths = new List<string>(res.Value.CapturedScreenshotsPng.Count);
+        for (int i = 0; i < res.Value.CapturedScreenshotsPng.Count; i++)
+        {
+            byte[] png = res.Value.CapturedScreenshotsPng[i];
+            if (png.Length == 0) continue;
+            string path = ResolveScreenshotSavePath(null, null, prefix: $"copilot_{i + 1}");
+            string? dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            await File.WriteAllBytesAsync(path, png, ct).ConfigureAwait(false);
+            savedPaths.Add(Path.GetFullPath(path));
+        }
+
+        string? activeSceneName = null;
+        var sensorConn = await TryResolveSensorConnectionAsync(null, null, ct).ConfigureAwait(false);
+        if (sensorConn.BaseUrl != null && _visionSensorClient != null)
+        {
+            var sceneRes = await _visionSensorClient.GetSceneInfoAsync(sensorConn.BaseUrl, sensorConn.Token, ct).ConfigureAwait(false);
+            if (sceneRes.IsSuccess)
+            {
+                activeSceneName = sceneRes.Value.ActiveSceneName;
+            }
+        }
+
+        IReadOnlyList<LogEntry>? recentIssues = null;
+        if (_readLogsUseCase != null && _activeTarget != null && _platformRegistry != null)
+        {
+            var platform = _platformRegistry.GetPlatformById(_activeTarget.PlatformId);
+            string? logPath = platform?.RuntimeLogs?.ResolveDefaultLogPath(_activeTarget);
+            if (!string.IsNullOrWhiteSpace(logPath) && File.Exists(logPath))
+            {
+                var logRes = await _readLogsUseCase.ExecuteAsync(logPath, 50, _activeTarget, ct).ConfigureAwait(false);
+                if (logRes.IsSuccess)
+                {
+                    recentIssues = logRes.Value.Where(e => e.Level >= LogLevel.Warning).TakeLast(15).ToList();
+                }
+            }
+        }
+
+        return JsonSerializer.Serialize(new
+        {
+            success = res.Value.Status != HumanTaskOutcomeStatus.Cancelled,
+            status = res.Value.Status.ToString(),
+            userNotes = res.Value.UserNotes,
+            screenshotPaths = savedPaths,
+            activeSceneName,
+            visionTier = res.Value.ActiveVisionTier.ToString(),
+            elapsedSeconds = Math.Round(res.Value.ElapsedMs / 1000.0, 1),
+            recentWarningsAndErrors = recentIssues,
+            nextSuggestedStep = savedPaths.Count > 0
+                ? $"Inspect '{savedPaths[^1]}' and userNotes to evaluate the human playtest outcome."
+                : "Review userNotes and logs."
+        }, JsonOptions);
+    }
+
+    public async Task<string> CaptureClipAsync(
+        string? mode = null,
+        int durationMs = 3000,
+        int frameCount = 6,
+        bool saveIndividualFrames = false,
+        CancellationToken ct = default)
+    {
+        if (_studioClient == null)
+        {
+            return SerializeError("Studio host client is not configured.");
+        }
+
+        var parsedMode = string.Equals(mode, "live_burst", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(mode, "liveBurst", StringComparison.OrdinalIgnoreCase)
+            ? ClipCaptureMode.LiveBurst
+            : ClipCaptureMode.RecentHistory;
+
+        var req = new ClipCaptureRequest(
+            Mode: parsedMode,
+            DurationMs: Math.Clamp(durationMs <= 0 ? 3000 : durationMs, 400, 10000),
+            FrameCount: Math.Clamp(frameCount <= 0 ? 6 : frameCount, 2, 9));
+
+        var res = await _studioClient.CaptureClipAsync(req, ct).ConfigureAwait(false);
+        if (res.IsFailure)
+        {
+            return JsonSerializer.Serialize(new
+            {
+                success = false,
+                code = res.Error.Code,
+                error = res.Error.Message,
+                suggestion = res.Error.Suggestion
+            }, JsonOptions);
+        }
+
+        string sheetPath = Path.GetFullPath(ResolveScreenshotSavePath(null, null, prefix: "clip_sheet"));
+        string? sheetDir = Path.GetDirectoryName(sheetPath);
+        if (!string.IsNullOrEmpty(sheetDir))
+        {
+            Directory.CreateDirectory(sheetDir);
+        }
+
+        await File.WriteAllBytesAsync(sheetPath, res.Value.ContactSheetPng, ct).ConfigureAwait(false);
+
+        var framePaths = new List<string>();
+        if (saveIndividualFrames)
+        {
+            for (int i = 0; i < res.Value.Frames.Count; i++)
+            {
+                string fp = Path.GetFullPath(ResolveScreenshotSavePath(null, null, prefix: $"clip_f{i + 1}"));
+                await File.WriteAllBytesAsync(fp, res.Value.Frames[i].PngBytes, ct).ConfigureAwait(false);
+                framePaths.Add(fp);
+            }
+        }
+
+        return JsonSerializer.Serialize(new
+        {
+            success = true,
+            mode = parsedMode.ToString(),
+            contactSheetPath = sheetPath,
+            width = res.Value.Width,
+            height = res.Value.Height,
+            frameCount = res.Value.Frames.Count,
+            spanMs = res.Value.SpanMs,
+            visionTier = res.Value.SourceTier.ToString(),
+            individualFramePaths = saveIndividualFrames ? framePaths : null,
+            nextSuggestedStep = $"Read '{sheetPath}' to inspect motion, UI transitions, and temporal behavior across the {res.Value.Frames.Count} frames."
         }, JsonOptions);
     }
 
@@ -2080,6 +2337,19 @@ public sealed class AgentWorkbenchService
         {
             return false;
         }
+    }
+
+    private static string StripKnownBinaryExtension(string moduleName)
+    {
+        foreach (string ext in new[] { ".dll", ".exe", ".so", ".dylib" })
+        {
+            if (moduleName.EndsWith(ext, StringComparison.OrdinalIgnoreCase) && moduleName.Length > ext.Length)
+            {
+                return moduleName[..^ext.Length];
+            }
+        }
+
+        return moduleName;
     }
 
     private static string SerializeDomainError(DomainError error) =>

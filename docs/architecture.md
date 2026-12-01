@@ -8,7 +8,7 @@ Candied is architected around two strictly separated pillars:
    Models any game—whether a compiled PC title (Unity Mono, Unity IL2CPP, Unreal, custom C++), a scripted engine (Godot, Lua/LÖVE, RPG Maker), or a console ROM/ISO running inside an emulator (`targetPath` + `runnerPath`)—through a universal `TargetDescriptor` and optional, composable capability traits (`ITargetPlatform`).
 2. **Pure Standalone 2-Tier Live Vision & Window Host (`Candied.Vision.Protocol` + `Candied.Vision` + `Candied.Studio`):**
    `Candied.Studio` is a **100% pure live vision and window-hosting application** with zero dependencies on `Candied.Core`, decompilers, SQLite symbol databases, or mod build toolchains:
-   * **Tier 1 (`BaseWindow`):** Works out-of-the-box on *any* Win32 game or emulator window via Job Object containment, `HWND` embedding, Win32 `PrintWindow`/`BitBlt` frame capture, and 3-channel Win32 input dispatch (`Mouse`, `Keyboard`, `Gamepad`).
+   * **Tier 1 (`BaseWindow`):** Works out-of-the-box on *any* Win32 game or emulator window via Job Object containment, `HWND` embedding, in-process virtual viewport scaling (`Candied.ViewportShim64/32` at `1920×1080` default over `Local\CandiedViewport_<pid>`), GPU/Win32 frame capture, and 3-channel Win32 input dispatch (`Mouse`, `Keyboard`, `Gamepad`).
    * **Tier 2 (`SensorBridge`):** Automatically upgrades over localhost HTTP (`Candied.Vision.Protocol` v2.0) whenever an engine-specific sensor (e.g., `Candied.VisionSensors.UnityMono` or a future emulator Lua/IPC bridge) connects.
 
 ---
@@ -101,7 +101,7 @@ Zone 3: Candied Artifacts & Knowledge Store (<WorkspaceRoot>/.candied/)
             ├── extracted/
             │   └── <ModuleName>/       <-- Extracted/decompiled code modules + .cache stamp
             ├── docs/
-            │   ├── GAME_OVERVIEW.md    <-- Cumulative multi-module Knowledge Hub overview
+            │   ├── TARGET_OVERVIEW.md  <-- Cumulative multi-module Knowledge Hub overview
             │   ├── NAMESPACES.md       <-- Namespace & symbol breakdown
             │   ├── SYMBOLS_INDEX.json  <-- Machine-readable symbol index snapshot
             │   └── RESEARCH.md         <-- Agent/developer reverse-engineering notes
@@ -119,7 +119,7 @@ Zone 3: Candied Artifacts & Knowledge Store (<WorkspaceRoot>/.candied/)
    * **`gamepad`:** `press`, `down`, `up`, `stick` with standardized console/controller layout (`South`, `East`, `West`, `North`, `DPadUp/Down/Left/Right`, `Start`, `Select`, `LeftShoulder`, `RightShoulder`, `LeftTrigger`, `RightTrigger`, `left`/`right` analog sticks in `[-1.0..1.0]`).
 2. **Semantic Control Profile (`controls.json`):**
    * Offline platform extractors (such as `UnityInputProfileExtractor`) seed initial bindings from game assets when available.
-   * Both AI agents (`get-controls`, `set-controls`, `trigger-action`) and human users (via the **🎮 Comandi** tab in `Candied.Studio`) can inspect, refine, and trigger named semantic actions (`"Confirm"`, `"Cancel"`, `"Pause"`, `"OpenInventory"`, `"Jump"`) without hardcoding raw keys in playbooks.
+   * Both AI agents (`get-controls`, `set-controls`, `trigger-action`) and human users (via the **`Comandi`** tab in `Candied.Studio`) can inspect, refine, and trigger named semantic actions (`"Confirm"`, `"Cancel"`, `"Pause"`, `"OpenInventory"`, `"Jump"`) persisted in `controls.json` without hardcoding raw keys in playbooks.
 
 ---
 

@@ -2,7 +2,7 @@
 
 ## 1. Overview
 `Candied.Agent` (`net9.0`) is the CLI and Model Context Protocol (MCP) presentation orchestrator of Candied. It operates in two modes:
-1. **MCP JSON-RPC 2.0 Stdio Server** (default when invoked with no CLI arguments): Exposes Candied's 29 engine-agnostic core & vision tools plus all dynamically registered `IPlatformToolProvider` tools (30 total with `unity-add-reference`) to AI coding assistants (Antigravity, Claude Desktop, Cursor).
+1. **MCP JSON-RPC 2.0 Stdio Server** (default when invoked with no CLI arguments): Exposes Candied's 31 engine-agnostic core & vision tools plus all dynamically registered `IPlatformToolProvider` tools (33 total with `unity-add-reference` and `unity-install-sensor`) to AI coding assistants (Antigravity, Claude Desktop, Cursor).
 2. **Direct CLI Mode**: Executes any core or platform-specific tool from the terminal (`dotnet run --project src/Candied.Agent -- <command> ...`).
 
 * **Namespace:** `Candied.Agent`
@@ -64,7 +64,9 @@ Adding a new target platform in future phases (e.g., `services.AddUnityIl2CppPla
 | `status` | `targetPath?` | Reports Studio host status, active `VisionTier` (`BaseWindow` vs `SensorBridge`), and process liveness. |
 | `capabilities` | `port?`, `token?` | Audits active screenshot & 3-channel input capabilities across Tier 1 or Tier 2. |
 | `screenshot` | `savePath?`, `targetPath?`, `port?`, `token?` | Captures PNG screenshot to Zone 3 `screenshots/` with uniformity detection. |
-| `send-input` | `channel` (`pointer`/`keyboard`/`gamepad`), `action`, `x?`, `y?`, `button?`, `key?`, `gamepadButton?`, `stick?`, `stickX?`, `stickY?`, `holdFrames?` | Unified 3-channel input injection; pointer clicks return an annotated verification PNG with crosshair marker. |
+| `capture-clip` | `mode?` (`recent_history`/`live_burst`), `durationMs?`, `frameCount?`, `saveIndividualFrames?` | Composes a labeled multi-frame Contact-Sheet PNG from Studio's rolling `FrameRingBuffer` (zero FPS impact) or live burst. |
+| `request-human-action` | `instructions`, `title?`, `checklist?`, `timeoutSeconds?`, `autoCaptureOnComplete?` | Displays an interactive **Co-Pilot Test** banner inside `Candied.Studio` (with 60 FPS physical controls unlocked) and returns the player's screenshots, notes, scene info, and recent log warnings. |
+| `send-input` | `channel` (`pointer`/`keyboard`/`gamepad`), `action`, `x?`, `y?`, `button?`, `key?`, `modifiers?`, `gamepadButton?`, `stick?`, `stickX?`, `stickY?`, `holdFrames?` | Unified 3-channel input injection; pointer clicks return an annotated verification PNG with crosshair marker. |
 | `get-controls` | `targetPath?` | Reads the target's `GameControlProfile` (`controls.json`), auto-seeding from platform extractors when available. |
 | `set-controls` | `actions[]`, `targetPath?` | Saves or updates semantic action bindings (`Confirm`, `Inventory`, `Jump`, etc.) in `controls.json`. |
 | `trigger-action` | `actionName`, `targetPath?` | Resolves a semantic action from `controls.json` and dispatches it over Mouse, Keyboard, or Gamepad. |
@@ -78,3 +80,4 @@ Adding a new target platform in future phases (e.g., `services.AddUnityIl2CppPla
 | Tool | Platform | Parameters | Purpose |
 |---|---|---|---|
 | `unity-add-reference` | `unity.mono` | `projectFilePath`, `moduleName`, `publicize?`, `targetPath?` | Injects a Unity managed `.dll` `<Reference>` (with optional `Publicize`) into a BepInEx mod `.csproj`. |
+| `unity-install-sensor` | `unity.mono` | `targetPath?` | Deploys/updates `Candied.VisionSensors.UnityMono` in `BepInEx/plugins/Candied.VisionSensor/` without overwriting an existing BepInEx 5 installation. |

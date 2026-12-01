@@ -24,6 +24,8 @@ public interface IStudioHostClient
     Task<Result<bool, string>> CloseTargetAsync(CancellationToken ct = default);
     Task<Result<VisionFrame, VisionError>> CaptureScreenshotAsync(CancellationToken ct = default);
     Task<Result<VisionInputResponse, VisionError>> SendInputAsync(VisionInputRequest request, CancellationToken ct = default);
+    Task<Result<HumanTaskResult, VisionError>> RequestHumanActionAsync(HumanTaskRequest request, CancellationToken ct = default);
+    Task<Result<ClipCaptureResult, VisionError>> CaptureClipAsync(ClipCaptureRequest request, CancellationToken ct = default);
 }
 
 public interface IRecentTargetsStore

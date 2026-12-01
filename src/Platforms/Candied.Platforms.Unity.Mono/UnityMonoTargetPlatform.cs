@@ -133,6 +133,19 @@ internal sealed class UnityMonoTargetPlatform : ITargetPlatform
 
         string sensorDllPath = Path.Combine(probe.GameRootPath, "BepInEx", "plugins", "Candied.VisionSensor", "Candied.VisionSensors.UnityMono.dll");
         bool hasSensor = File.Exists(sensorDllPath);
+        string legacyBridgeDir = Path.Combine(probe.GameRootPath, "BepInEx", "plugins", "Candied.VisionBridge");
+        bool hasLegacyBridge = Directory.Exists(legacyBridgeDir) ||
+                               File.Exists(Path.Combine(probe.GameRootPath, "BepInEx", "plugins", "Candied.VisionBridge.dll"));
+
+        if (probe.BepInExStatus.IsInstalled && !hasSensor)
+        {
+            warnings.Add("BepInEx is installed, but the Tier 2 Vision sensor is missing. Call 'unity-install-sensor' to deploy it without overwriting BepInEx.");
+        }
+
+        if (hasLegacyBridge)
+        {
+            warnings.Add("Legacy v1 'Candied.VisionBridge' plugin detected in BepInEx/plugins. Call 'unity-install-sensor' or 'setup' to replace it cleanly.");
+        }
 
         var metadata = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -230,6 +243,29 @@ internal sealed class UnityMonoTargetPlatform : ITargetPlatform
                         }
                     }
                 }
+            }
+
+            string? mscorlibMatch = null;
+            foreach (var asmRefHandle in mdReader.AssemblyReferences)
+            {
+                var asmRef = mdReader.GetAssemblyReference(asmRefHandle);
+                string refName = mdReader.GetString(asmRef.Name);
+                if (string.Equals(refName, "netstandard", StringComparison.OrdinalIgnoreCase))
+                {
+                    return asmRef.Version.Major > 2 || (asmRef.Version.Major == 2 && asmRef.Version.Minor >= 1)
+                        ? "netstandard2.1"
+                        : "netstandard2.0";
+                }
+
+                if (string.Equals(refName, "mscorlib", StringComparison.OrdinalIgnoreCase))
+                {
+                    mscorlibMatch = asmRef.Version.Major >= 4 ? "net472" : "net35";
+                }
+            }
+
+            if (mscorlibMatch != null)
+            {
+                return mscorlibMatch;
             }
         }
         catch

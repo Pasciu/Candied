@@ -7,25 +7,46 @@ namespace Candied.Studio.Services;
 
 internal sealed class Win32WindowLocator : IWindowLocator
 {
-    public IntPtr FindChildWindow(IntPtr containerHwnd, string? windowClassHint = null)
+    internal static bool IsAuxiliaryOrConsoleWindowClass(string? className)
+    {
+        if (string.IsNullOrWhiteSpace(className))
+        {
+            return false;
+        }
+
+        return string.Equals(className, "IME", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(className, "MSCTFIME UI", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(className, "ConsoleWindowClass", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(className, "PseudoConsoleWindow", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(className, "CASCADIA_HOSTING_WINDOW_CLASS", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(className, "VirtualConsoleClass", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(className, "CandiedDummyDxgiProbe", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public IntPtr FindChildWindow(IntPtr containerHwnd, string? windowClassHint = null, bool strictHintMatch = false)
     {
         if (containerHwnd == IntPtr.Zero)
         {
             return IntPtr.Zero;
         }
 
+        bool hasHint = !string.IsNullOrWhiteSpace(windowClassHint);
         IntPtr found = IntPtr.Zero;
         Win32Native.EnumChildWindows(containerHwnd, (childHwnd, _) =>
         {
             var className = Win32Native.GetClassNameString(childHwnd);
-            if (!string.IsNullOrWhiteSpace(windowClassHint) &&
-                string.Equals(className, windowClassHint, StringComparison.OrdinalIgnoreCase))
+            if (IsAuxiliaryOrConsoleWindowClass(className))
+            {
+                return true;
+            }
+
+            if (hasHint && string.Equals(className, windowClassHint, StringComparison.OrdinalIgnoreCase))
             {
                 found = childHwnd;
                 return false;
             }
 
-            if (found == IntPtr.Zero && Win32Native.IsWindowVisible(childHwnd))
+            if ((!hasHint || !strictHintMatch) && found == IntPtr.Zero && Win32Native.IsWindowVisible(childHwnd))
             {
                 found = childHwnd;
             }
@@ -36,13 +57,14 @@ internal sealed class Win32WindowLocator : IWindowLocator
         return found;
     }
 
-    public IntPtr FindWindowForProcessTree(int rootProcessId, string? windowClassHint = null)
+    public IntPtr FindWindowForProcessTree(int rootProcessId, string? windowClassHint = null, bool strictHintMatch = false)
     {
         if (rootProcessId <= 0)
         {
             return IntPtr.Zero;
         }
 
+        bool hasHint = !string.IsNullOrWhiteSpace(windowClassHint);
         var processIds = GetProcessTreeIds(rootProcessId);
         IntPtr matchedByHint = IntPtr.Zero;
         IntPtr largestVisibleWindow = IntPtr.Zero;
@@ -62,20 +84,18 @@ internal sealed class Win32WindowLocator : IWindowLocator
             }
 
             var className = Win32Native.GetClassNameString(hwnd);
-            if (string.Equals(className, "IME", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(className, "MSCTFIME UI", StringComparison.OrdinalIgnoreCase))
+            if (IsAuxiliaryOrConsoleWindowClass(className))
             {
                 return true;
             }
 
-            if (!string.IsNullOrWhiteSpace(windowClassHint) &&
-                string.Equals(className, windowClassHint, StringComparison.OrdinalIgnoreCase))
+            if (hasHint && string.Equals(className, windowClassHint, StringComparison.OrdinalIgnoreCase))
             {
                 matchedByHint = hwnd;
                 return false;
             }
 
-            if (Win32Native.GetWindowRect(hwnd, out var rect))
+            if ((!hasHint || !strictHintMatch) && Win32Native.GetWindowRect(hwnd, out var rect))
             {
                 int w = rect.Right - rect.Left;
                 int h = rect.Bottom - rect.Top;
@@ -95,12 +115,17 @@ internal sealed class Win32WindowLocator : IWindowLocator
             return matchedByHint;
         }
 
+        if (hasHint && strictHintMatch)
+        {
+            return IntPtr.Zero;
+        }
+
         if (largestVisibleWindow != IntPtr.Zero)
         {
             return largestVisibleWindow;
         }
 
-        if (!string.IsNullOrWhiteSpace(windowClassHint))
+        if (hasHint)
         {
             Win32Native.EnumWindows((hwnd, _) =>
             {

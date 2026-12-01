@@ -12,15 +12,21 @@ public static class TypeMemberSourceExtractor
 {
     private static readonly string[] LineSeparators = ["\r\n", "\r", "\n"];
 
-    public static string ExtractMatchingMembers(string rawSourceCode, string memberFilter)
+    public static string ExtractMatchingMembers(string rawSourceCode, string memberFilter) =>
+        ExtractMatchingMembersWithScope(rawSourceCode, memberFilter).ExtractedSource;
+
+    public static (string ExtractedSource, bool MatchedInBodyFallback) ExtractMatchingMembersWithScope(
+        string rawSourceCode,
+        string memberFilter)
     {
         if (string.IsNullOrWhiteSpace(rawSourceCode) || string.IsNullOrWhiteSpace(memberFilter))
         {
-            return rawSourceCode;
+            return (rawSourceCode, false);
         }
 
         var lines = rawSourceCode.Split(LineSeparators, StringSplitOptions.None);
-        var matchedBlocks = new List<string>();
+        var signatureMatchedBlocks = new List<string>();
+        var bodyMatchedBlocks = new List<string>();
         int typeBraceDepth = -1;
         int currentDepth = 0;
 
@@ -41,57 +47,91 @@ public static class TypeMemberSourceExtractor
                 continue;
             }
 
-            if (depthBefore == typeBraceDepth &&
-                line.Contains(memberFilter, StringComparison.OrdinalIgnoreCase))
+            string trimmedLine = line.Trim();
+            if (depthBefore != typeBraceDepth ||
+                string.IsNullOrEmpty(trimmedLine) ||
+                trimmedLine.StartsWith("//", StringComparison.Ordinal) ||
+                trimmedLine.StartsWith('[') ||
+                trimmedLine == "}")
             {
-                int startIdx = i;
-                while (startIdx > 0 && lines[startIdx - 1].TrimStart().StartsWith('['))
-                {
-                    startIdx--;
-                }
-
-                string trimmed = line.TrimEnd();
-                if (currentDepth == typeBraceDepth && trimmed.EndsWith(';'))
-                {
-                    matchedBlocks.Add(JoinLines(lines, startIdx, i));
-                    continue;
-                }
-
-                int endIdx = i;
-                bool enteredBlock = currentDepth > typeBraceDepth;
-
-                while (endIdx + 1 < lines.Length)
-                {
-                    if (enteredBlock && currentDepth <= typeBraceDepth)
-                    {
-                        break;
-                    }
-
-                    endIdx++;
-                    int delta = CountBraceDelta(lines[endIdx]);
-                    currentDepth += delta;
-                    if (currentDepth > typeBraceDepth)
-                    {
-                        enteredBlock = true;
-                    }
-
-                    if (!enteredBlock && lines[endIdx].TrimEnd().EndsWith(';'))
-                    {
-                        break;
-                    }
-                }
-
-                matchedBlocks.Add(JoinLines(lines, startIdx, endIdx));
-                i = endIdx;
+                continue;
             }
+
+            int startIdx = i;
+            while (startIdx > 0 && lines[startIdx - 1].TrimStart().StartsWith('['))
+            {
+                startIdx--;
+            }
+
+            int endIdx = i;
+            bool headerMatches = line.Contains(memberFilter, StringComparison.OrdinalIgnoreCase);
+
+            if (currentDepth == typeBraceDepth && line.TrimEnd().EndsWith(';'))
+            {
+                string singleBlock = JoinLines(lines, startIdx, i);
+                if (headerMatches)
+                {
+                    signatureMatchedBlocks.Add(singleBlock);
+                }
+                else if (singleBlock.Contains(memberFilter, StringComparison.OrdinalIgnoreCase))
+                {
+                    bodyMatchedBlocks.Add(singleBlock);
+                }
+
+                continue;
+            }
+
+            bool enteredBlock = currentDepth > typeBraceDepth;
+            while (endIdx + 1 < lines.Length)
+            {
+                if (enteredBlock && currentDepth <= typeBraceDepth)
+                {
+                    break;
+                }
+
+                endIdx++;
+                if (!enteredBlock && lines[endIdx].Contains(memberFilter, StringComparison.OrdinalIgnoreCase))
+                {
+                    headerMatches = true;
+                }
+
+                int delta = CountBraceDelta(lines[endIdx]);
+                currentDepth += delta;
+                if (currentDepth > typeBraceDepth)
+                {
+                    enteredBlock = true;
+                }
+
+                if (!enteredBlock && lines[endIdx].TrimEnd().EndsWith(';'))
+                {
+                    break;
+                }
+            }
+
+            string fullBlock = JoinLines(lines, startIdx, endIdx);
+            if (headerMatches)
+            {
+                signatureMatchedBlocks.Add(fullBlock);
+            }
+            else if (fullBlock.Contains(memberFilter, StringComparison.OrdinalIgnoreCase))
+            {
+                bodyMatchedBlocks.Add(fullBlock);
+            }
+
+            i = endIdx;
         }
 
-        if (matchedBlocks.Count == 0)
+        if (signatureMatchedBlocks.Count > 0)
         {
-            return string.Empty;
+            return (string.Join(Environment.NewLine + Environment.NewLine, signatureMatchedBlocks), false);
         }
 
-        return string.Join(Environment.NewLine + Environment.NewLine, matchedBlocks);
+        if (bodyMatchedBlocks.Count > 0)
+        {
+            return (string.Join(Environment.NewLine + Environment.NewLine, bodyMatchedBlocks), true);
+        }
+
+        return (string.Empty, false);
     }
 
     private static string JoinLines(string[] lines, int startIdx, int endIdx)

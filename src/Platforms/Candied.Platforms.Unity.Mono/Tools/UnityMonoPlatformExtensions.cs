@@ -16,6 +16,7 @@ internal sealed class UnityMonoPlatformToolProvider : IPlatformToolProvider
 {
     public const string PlatformIdentifier = "unity.mono";
     public const string ToolAddReference = "unity-add-reference";
+    public const string ToolInstallSensor = "unity-install-sensor";
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -28,14 +29,22 @@ internal sealed class UnityMonoPlatformToolProvider : IPlatformToolProvider
     [
         new PlatformToolDefinition(
             Name: ToolAddReference,
-            Description: "[Unity Mono Platform Tool] Safely adds a verified <Reference> entry from '<Game>_Data/Managed/*.dll' into a BepInEx mod .csproj file, optionally enabling <Publicize>true</Publicize>. Use this when 'build' reports CS0012 missing assembly references.",
+            Description: "[Unity Mono Platform Tool] Safely adds a verified <Reference> entry from '<Game>_Data/Managed/*.dll' into a BepInEx mod .csproj file, optionally enabling <Publicize>true</Publicize>. Use this when 'build' reports CS0012, CS1069, or CS0234 missing assembly references.",
             PlatformId: PlatformIdentifier,
             Parameters:
             [
                 new PlatformToolParameter("projectFilePath", "string", "Path to the mod .csproj file.", Required: true),
-                new PlatformToolParameter("moduleName", "string", "Name of the managed assembly (e.g. 'UnityEngine.AudioModule' or 'Unity.TextMeshPro').", Required: true),
+                new PlatformToolParameter("moduleName", "string", "Name of the managed assembly (e.g. 'UnityEngine.IMGUIModule', 'UnityEngine.AudioModule', or 'Unity.TextMeshPro').", Required: true),
                 new PlatformToolParameter("publicize", "boolean", "Whether to set <Publicize>true</Publicize> on the reference. Defaults to false.", Required: false),
                 new PlatformToolParameter("targetPath", "string", "Optional path to the Unity game directory if not inferable from the .csproj.", Required: false)
+            ]),
+        new PlatformToolDefinition(
+            Name: ToolInstallSensor,
+            Description: "[Unity Mono Platform Tool] Deploys or updates ONLY the Candied Tier 2 Vision sensor ('Candied.VisionSensors.UnityMono') into 'BepInEx/plugins/Candied.VisionSensor/' and cleans up any legacy 'Candied.VisionBridge' plugin without overwriting an existing BepInEx 5 installation.",
+            PlatformId: PlatformIdentifier,
+            Parameters:
+            [
+                new PlatformToolParameter("targetPath", "string", "Optional path to the Unity game directory or executable. Uses active session if omitted.", Required: false)
             ])
     ];
 
@@ -46,6 +55,11 @@ internal sealed class UnityMonoPlatformToolProvider : IPlatformToolProvider
         CandiedStorageLayout storageLayout,
         CancellationToken ct = default)
     {
+        if (string.Equals(toolName, ToolInstallSensor, StringComparison.OrdinalIgnoreCase))
+        {
+            return ExecuteInstallSensor(arguments, activeTarget);
+        }
+
         if (!string.Equals(toolName, ToolAddReference, StringComparison.OrdinalIgnoreCase))
         {
             return new PlatformToolResult(false, "{}", $"Unknown Unity Mono tool: '{toolName}'.");
@@ -143,6 +157,51 @@ internal sealed class UnityMonoPlatformToolProvider : IPlatformToolProvider
         {
             return Fail($"Failed to update .csproj references: {ex.Message}");
         }
+    }
+
+    private static PlatformToolResult ExecuteInstallSensor(
+        IReadOnlyDictionary<string, string?> arguments,
+        TargetDescriptor? activeTarget)
+    {
+        string? targetPath = GetArg(arguments, "targetPath", "target_path") ?? activeTarget?.TargetPath;
+        if (string.IsNullOrWhiteSpace(targetPath))
+        {
+            return Fail("No active Unity target session. Provide 'targetPath'.");
+        }
+
+        string gameRoot = Directory.Exists(targetPath)
+            ? Path.GetFullPath(targetPath)
+            : (Path.GetDirectoryName(Path.GetFullPath(targetPath)) ?? string.Empty);
+
+        if (string.IsNullOrWhiteSpace(gameRoot) || !Directory.Exists(gameRoot))
+        {
+            return Fail($"Target game directory does not exist: '{gameRoot}'.");
+        }
+
+        string bepInExDir = Path.Combine(gameRoot, "BepInEx");
+        if (!Directory.Exists(bepInExDir))
+        {
+            return Fail($"BepInEx is not installed in '{gameRoot}'. Run 'setup' first to provision BepInEx 5 and the Vision sensor.");
+        }
+
+        int legacyRemoved = BepInEx5EnvironmentSetupCapability.RemoveLegacyVisionBridge(gameRoot);
+        bool deployed = BepInEx5EnvironmentSetupCapability.TryDeployVisionSensor(gameRoot, activeTarget?.RuntimeFramework);
+        if (!deployed)
+        {
+            return Fail("Could not locate compiled 'Candied.VisionSensors.UnityMono.dll' binaries. Run './setup.ps1' or 'dotnet build -c Release' first.");
+        }
+
+        string sensorDir = Path.Combine(bepInExDir, "plugins", "Candied.VisionSensor");
+        string payload = JsonSerializer.Serialize(new
+        {
+            success = true,
+            gameRoot,
+            sensorDirectory = sensorDir,
+            legacyBridgeFilesRemoved = legacyRemoved,
+            message = "Candied Tier 2 Vision sensor deployed without modifying existing BepInEx core files."
+        }, JsonOptions);
+
+        return new PlatformToolResult(true, payload);
     }
 
     private static string? GetArg(IReadOnlyDictionary<string, string?> args, params string[] keys)

@@ -33,9 +33,10 @@ Call `inspect(targetPath, runnerPath?)`.
 * Inspect `platformId` (e.g., `"unity.mono"` or `"generic.window"`), `architecture`, `runtimeFramework`, `modLoader`, `capabilities`, `modules`, and any returned `platformGuide`.
 * Record initial findings or community research via `notes(notes, targetPath)`.
 
-### Step 2: Provision Environment if Needed (`setup`)
+### Step 2: Provision Environment if Needed (`setup` / `unity-install-sensor`)
 If `capabilities` includes `EnvironmentSetup` and `modLoader.isInstalled` is `false` (and the user approved modifying the target copy):
 * Call `setup(targetPath)` to install the mod loader and Vision sensor cleanly with `.candied_manifest.json`.
+* If BepInEx is *already* installed (`modLoader.isInstalled == true`) but `metadata.hasVisionSensor` is `"false"`, call `unity-install-sensor(targetPath)` to deploy only the Tier 2 Vision sensor without overwriting the user's BepInEx installation.
 * Use `rollback(targetPath)` whenever the user wants to restore the vanilla directory.
 
 ### Step 3: Progressive Code & Asset Discovery (`extract-code`, `query`, `search-code`, `type`)
@@ -56,8 +57,10 @@ If `capabilities` includes `EnvironmentSetup` and `modLoader.isInstalled` is `fa
 2. Call `capabilities` and `screenshot` to inspect the live window and confirm the active Vision tier (`BaseWindow` vs `SensorBridge`).
 3. Interact using **3-channel `send-input`** (`pointer`, `keyboard`, `gamepad`) or **semantic `trigger-action`** (`get-controls` / `set-controls` / `trigger-action("Confirm")`).
    * In `send-input(channel: "pointer", action: "click", x, y)`, coordinates `(x, y)` are always **top-left pixel coordinates** matching the screenshot PNG.
-4. Always call `wait-idle` + `screenshot` after every input to verify real visual changes, and call `logs(minLevel: "Info")` to verify mod initialization and confirm zero runtime exceptions.
-5. Finish every live session with `game-close()`.
+4. Use `capture-clip(mode: "recent_history")` whenever you need to inspect animations, camera transitions, physics, or transient popups across the last few seconds without impacting FPS.
+5. **Prefer `request-human-action` over slow blind clicking** whenever reaching a test scenario requires loading specific saves, skipping tutorials, or navigating multi-room gameplay: Candied Studio will display a Co-Pilot banner to the player at 60 FPS and return their screenshot evidence, notes, scene state, and recent log warnings!
+6. Always call `wait-idle` + `screenshot` after automated inputs to verify real visual changes, and call `logs(minLevel: "Info")` to verify mod initialization and confirm zero runtime exceptions.
+7. Finish every live session with `game-close()`.
 
 ---
 

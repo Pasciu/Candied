@@ -43,14 +43,10 @@ internal sealed class ILSpyCodeKnowledgeCapability : ICodeKnowledgeCapability
                 new CodeExtractionError("Module name cannot be empty."));
         }
 
-        string cleanRequested = moduleName.Trim();
-        if (cleanRequested.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
-        {
-            cleanRequested = cleanRequested[..^4];
-        }
+        string cleanRequested = StripDllSuffix(moduleName.Trim());
 
         var matchedModule = target.CodeModules.FirstOrDefault(m =>
-            string.Equals(Path.GetFileNameWithoutExtension(m.Name), cleanRequested, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(StripDllSuffix(m.Name), cleanRequested, StringComparison.OrdinalIgnoreCase) ||
             string.Equals(m.Name, moduleName.Trim(), StringComparison.OrdinalIgnoreCase));
 
         string? assemblyPath = matchedModule?.FullPath;
@@ -69,7 +65,7 @@ internal sealed class ILSpyCodeKnowledgeCapability : ICodeKnowledgeCapability
                 new CodeExtractionError($"Managed code module '{moduleName}' was not found in target '{target.Name}'.", cleanRequested));
         }
 
-        string canonicalName = Path.GetFileNameWithoutExtension(assemblyPath);
+        string canonicalName = StripDllSuffix(Path.GetFileName(assemblyPath));
         string outputSourceDirectory = storageLayout.GetExtractedCodeDir(target.Name, canonicalName);
         string cacheFilePath = Path.Combine(outputSourceDirectory, $".{canonicalName}.cache");
         var fileInfo = new FileInfo(assemblyPath);
@@ -157,4 +153,7 @@ internal sealed class ILSpyCodeKnowledgeCapability : ICodeKnowledgeCapability
                 new CodeExtractionError($"Decompilation error for '{canonicalName}': {ex.Message}", canonicalName));
         }
     }
+
+    private static string StripDllSuffix(string value) =>
+        value.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ? value[..^4] : value;
 }

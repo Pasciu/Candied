@@ -83,15 +83,21 @@ public sealed class UnityPlatformUnitTests
         string msbuildOutput = """
             C:\Mods\MyMod\Plugin.cs(12,5): error CS0012: The type 'Animator' is defined in an assembly that is not referenced. You must add a reference to assembly 'UnityEngine.AnimationModule, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null'.
             C:\Mods\MyMod\Plugin.cs(25,9): error CS0012: Il tipo 'TMP_Text' è definito in un assembly a cui non viene fatto riferimento. Aggiungere un riferimento all'assembly 'Unity.TextMeshPro, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null'.
+            Plugin.cs(12,5): error CS0012: The type 'Animator' is defined in an assembly that is not referenced. You must add a reference to assembly 'UnityEngine.AnimationModule, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null'. [C:\Mods\MyMod\MyMod.csproj]
+            C:\Mods\MyMod\Overlay.cs(40,12): error CS1069: The type name 'GUIStyle' could not be found in the namespace 'UnityEngine'. This type has been forwarded to assembly 'UnityEngine.IMGUIModule, Version=0.0.0.0, Culture=neutral, PublicKeyToken=null'.
             """;
 
         var diags = MsBuildDiagnosticParser.ParseDiagnostics(msbuildOutput);
-        Assert.Equal(2, diags.Count);
+        Assert.Equal(3, diags.Count);
 
         var missing = MsBuildDiagnosticParser.ExtractMissingAssemblyNames(diags);
-        Assert.Equal(2, missing.Count);
+        Assert.Equal(3, missing.Count);
         Assert.Contains("UnityEngine.AnimationModule", missing);
         Assert.Contains("Unity.TextMeshPro", missing);
+        Assert.Contains("UnityEngine.IMGUIModule", missing);
+
+        string polyfills = UnityMonoTemplateRenderers.RenderCompilerPolyfills();
+        Assert.Contains("class IsExternalInit", polyfills);
     }
 
     [Fact]
@@ -189,5 +195,32 @@ public sealed class UnityPlatformUnitTests
                 Directory.Delete(tempDir, true);
             }
         }
+    }
+
+    [Fact]
+    public void ProvisioningSpec_DefaultsToHiddenOsConsole_And_UpdateBepInExConsoleSetting_PreservesDiskLogging()
+    {
+        var defaultSpec = new Candied.Core.Models.ProvisioningSpec();
+        Assert.False(defaultSpec.EnableConsoleLogging);
+
+        string existingCfg = """
+            [Logging.Console]
+            Enabled = true
+            LogLevels = All
+
+            [Logging.Disk]
+            WriteUnityLog = true
+            AppendLog = false
+            Enabled = false
+            LogLevels = All
+
+            [Preloader]
+            ApplyRuntimePatches = true
+            """;
+
+        string updated = UnityMonoTemplateRenderers.UpdateBepInExConsoleSetting(existingCfg, enableConsole: false);
+        Assert.Contains("[Logging.Console]" + Environment.NewLine + "Enabled = false", updated, StringComparison.Ordinal);
+        Assert.Contains("[Logging.Disk]" + Environment.NewLine + "WriteUnityLog = true" + Environment.NewLine + "AppendLog = false" + Environment.NewLine + "Enabled = true", updated, StringComparison.Ordinal);
+        Assert.Contains("ApplyRuntimePatches = true", updated, StringComparison.Ordinal);
     }
 }

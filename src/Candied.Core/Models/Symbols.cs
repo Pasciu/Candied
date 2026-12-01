@@ -10,7 +10,8 @@ public enum SymbolKind
     Method,
     Field,
     Property,
-    Event
+    Event,
+    Enum
 }
 
 public enum SymbolKindFilter
@@ -48,7 +49,9 @@ public sealed record TypeDefinitionDetail(
     IReadOnlyList<string> MethodSignatures,
     string RawSourceCode,
     string? ModuleName = null,
-    string? RelativeSourcePath = null
+    string? RelativeSourcePath = null,
+    IReadOnlyList<string>? PropertySignatures = null,
+    SymbolKind Kind = SymbolKind.Class
 );
 
 public sealed record CodeSearchQuery(

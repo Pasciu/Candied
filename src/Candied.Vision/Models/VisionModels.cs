@@ -47,8 +47,8 @@ public sealed record WindowLaunchSpec(
     string? WindowClassHint = null,
     bool SupportsParentHwndFlag = false,
     string? LogFilePath = null,
-    int TargetWidth = 1280,
-    int TargetHeight = 720
+    int TargetWidth = 1920,
+    int TargetHeight = 1080
 );
 
 public sealed record StudioSessionInfo(
@@ -88,8 +88,8 @@ public sealed record StudioStatusInfo(
     VisionTier ActiveVisionTier,
     bool IsSensorConnected,
     StudioWindowInfo? Window = null,
-    int TargetWidth = 1280,
-    int TargetHeight = 720,
+    int TargetWidth = 1920,
+    int TargetHeight = 1080,
     int PanelWidth = 0,
     int PanelHeight = 0
 );
@@ -100,4 +100,56 @@ public sealed record RecentTargetEntry(
     string? RunnerPath,
     string? ExtraArguments,
     DateTimeOffset LastUsedAtUtc
+);
+
+public enum HumanTaskOutcomeStatus
+{
+    Completed,
+    ProblemReported,
+    Cancelled,
+    TimedOut
+}
+
+public sealed record HumanTaskRequest(
+    string Title,
+    string Instructions,
+    IReadOnlyList<string>? Checklist = null,
+    int TimeoutSeconds = 300,
+    bool AutoCaptureOnComplete = true
+);
+
+public sealed record HumanTaskResult(
+    HumanTaskOutcomeStatus Status,
+    string? UserNotes,
+    IReadOnlyList<byte[]> CapturedScreenshotsPng,
+    VisionTier ActiveVisionTier,
+    long ElapsedMs
+);
+
+public enum ClipCaptureMode
+{
+    RecentHistory,
+    LiveBurst
+}
+
+public sealed record ClipCaptureRequest(
+    ClipCaptureMode Mode = ClipCaptureMode.RecentHistory,
+    int DurationMs = 3000,
+    int FrameCount = 6
+);
+
+public sealed record ClipFrameEntry(
+    byte[] PngBytes,
+    long OffsetMs,
+    string Label
+);
+
+public sealed record ClipCaptureResult(
+    byte[] ContactSheetPng,
+    IReadOnlyList<ClipFrameEntry> Frames,
+    int TileColumns,
+    int Width,
+    int Height,
+    VisionTier SourceTier,
+    long SpanMs
 );

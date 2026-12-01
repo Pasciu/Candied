@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Specialized;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -14,6 +16,7 @@ namespace Candied.Studio.Views;
 public partial class MainWindow : Window
 {
     private readonly MainWindowViewModel _viewModel;
+    private bool _logScrollPending;
 
     public MainWindow(MainWindowViewModel viewModel)
     {
@@ -22,27 +25,66 @@ public partial class MainWindow : Window
         _viewModel = viewModel ?? throw new ArgumentNullException(nameof(viewModel));
         DataContext = _viewModel;
 
-        _viewModel.GetContainerHwndFunc = () => GameHwndHost.ContainerHwnd;
+        _viewModel.GetContainerHwndFunc = () =>
+        {
+            if (GameHwndHost.ContainerHwnd == IntPtr.Zero)
+            {
+                UpdateLayout();
+            }
+
+            return GameHwndHost.ContainerHwnd;
+        };
+
         _viewModel.GetContainerPixelSizeFunc = () =>
         {
             UpdateStageViewportSize();
+            UpdateLayout();
             return GameHwndHost.GetCurrentPixelSize();
         };
+
         _viewModel.ViewportPresetChanged += OnViewportPresetOrSidebarChanged;
+        _viewModel.RequestFocusFeedbackInput += FocusFeedbackNotesBox;
 
         GameHwndHost.HostResized += (pxW, pxH) => _viewModel.OnHostResized(pxW, pxH);
+        GameHwndHost.HostClicked += () =>
+        {
+            Keyboard.ClearFocus();
+            Win32Native.EnsureWindowActiveWithoutStealingCursor(_viewModel.EmbeddedTargetHwnd);
+        };
+
+        // Reclaim Win32 keyboard focus from any embedded WS_CHILD window whenever the user clicks a WPF TextBox!
+        AddHandler(UIElement.PreviewMouseLeftButtonDownEvent, new MouseButtonEventHandler(OnAnyPreviewMouseLeftButtonDown), handledEventsToo: true);
 
         if (_viewModel.FilteredLogEntries is INotifyCollectionChanged notifyCollection)
         {
             notifyCollection.CollectionChanged += (_, _) =>
             {
-                if (LogsList.Items.Count > 0)
+                if (_logScrollPending)
                 {
-                    LogsList.ScrollIntoView(LogsList.Items[^1]);
+                    return;
                 }
+
+                _logScrollPending = true;
+                Dispatcher.BeginInvoke(
+                    System.Windows.Threading.DispatcherPriority.Background,
+                    new Action(() =>
+                    {
+                        _logScrollPending = false;
+                        try
+                        {
+                            if (LogsList.Items.Count > 0)
+                            {
+                                LogsList.ScrollIntoView(LogsList.Items[^1]);
+                            }
+                        }
+                        catch
+                        {
+                        }
+                    }));
             };
         }
 
+        SourceInitialized += OnWindowSourceInitialized;
         Loaded += (_, _) =>
         {
             EnsureVisibleAndActive();
@@ -51,13 +93,114 @@ public partial class MainWindow : Window
         Closed += OnWindowClosed;
     }
 
+    private void OnWindowSourceInitialized(object? sender, EventArgs e)
+    {
+        var helper = new WindowInteropHelper(this);
+        if (helper.Handle != IntPtr.Zero)
+        {
+            Win32Native.ApplyDarkWindowChrome(helper.Handle);
+            var source = HwndSource.FromHwnd(helper.Handle);
+            source?.AddHook(WindowMessageHook);
+        }
+    }
+
+    private IntPtr WindowMessageHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (msg == Win32Native.WM_ENTERSIZEMOVE)
+        {
+            _viewModel.SetUserResizing(true);
+        }
+        else if (msg == Win32Native.WM_EXITSIZEMOVE)
+        {
+            _viewModel.SetUserResizing(false);
+            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Render, new Action(UpdateStageViewportSize));
+        }
+
+        return IntPtr.Zero;
+    }
+
+    private void OnAnyPreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is DependencyObject dep && FindAncestorTextBox(dep) is TextBox textBox)
+        {
+            ReclaimWpfKeyboardFocus(textBox);
+        }
+    }
+
+    private static TextBox? FindAncestorTextBox(DependencyObject? current)
+    {
+        while (current != null)
+        {
+            if (current is TextBox tb)
+            {
+                return tb;
+            }
+
+            current = current is Visual ? VisualTreeHelper.GetParent(current) : null;
+        }
+
+        return null;
+    }
+
+    private void ReclaimWpfKeyboardFocus(TextBox textBox)
+    {
+        var helper = new WindowInteropHelper(this);
+        if (helper.Handle != IntPtr.Zero)
+        {
+            _ = Win32Native.SetFocus(helper.Handle);
+        }
+
+        Dispatcher.BeginInvoke(
+            System.Windows.Threading.DispatcherPriority.Input,
+            new Action(() =>
+            {
+                textBox.Focus();
+                Keyboard.Focus(textBox);
+            }));
+    }
+
+    private void FocusFeedbackNotesBox()
+    {
+        ReclaimWpfKeyboardFocus(FeedbackNotesTextBox);
+    }
+
+    private async void OnFeedbackTextBoxKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter && (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
+        {
+            e.Handled = true;
+            await _viewModel.SubmitFeedbackShortcutAsync();
+        }
+    }
+
+    private async void OnNewControlBindingKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter && _viewModel.CanAddControlAction)
+        {
+            e.Handled = true;
+            await _viewModel.AddCustomControlActionAsync();
+        }
+    }
+
+    private void OnSplitterDragStarted(object sender, DragStartedEventArgs e)
+    {
+        _viewModel.SetUserResizing(true);
+    }
+
+    private void OnSplitterDragCompleted(object sender, DragCompletedEventArgs e)
+    {
+        _viewModel.SetUserResizing(false);
+        UpdateStageViewportSize();
+    }
+
     private void OnViewportPresetOrSidebarChanged()
     {
         SidebarColumn.Width = _viewModel.IsSidebarVisible
-            ? new GridLength(485)
+            ? new GridLength(310)
             : new GridLength(0);
 
-        Dispatcher.InvokeAsync(UpdateStageViewportSize, System.Windows.Threading.DispatcherPriority.Render);
+        UpdateLayout();
+        UpdateStageViewportSize();
     }
 
     private void OnStageContainerSizeChanged(object sender, SizeChangedEventArgs e)
@@ -74,43 +217,36 @@ public partial class MainWindow : Window
 
         var dpi = VisualTreeHelper.GetDpi(this);
         string presetKey = _viewModel.SelectedViewportPreset?.Key ?? "auto_16_9";
+        int internalW = _viewModel.SelectedInternalResolution?.Width ?? ViewportCalculator.ReferenceDesignWidth;
+        int internalH = _viewModel.SelectedInternalResolution?.Height ?? ViewportCalculator.ReferenceDesignHeight;
+        bool isFill = string.Equals(presetKey, "fill", StringComparison.OrdinalIgnoreCase);
+
+        double padDip = isFill ? 0.0 : 16.0;
+        double availDipW = Math.Max(64.0, StageContainer.ActualWidth - padDip);
+        double availDipH = Math.Max(64.0, StageContainer.ActualHeight - padDip);
 
         var (dipW, dipH, pxW, pxH) = ViewportCalculator.CalculateStageViewport(
-            StageContainer.ActualWidth,
-            StageContainer.ActualHeight,
+            availDipW,
+            availDipH,
             dpi.DpiScaleX,
             dpi.DpiScaleY,
-            presetKey);
+            presetKey,
+            internalW,
+            internalH);
 
-        GameBezelBorder.Width = dipW;
-        GameBezelBorder.Height = dipH;
+        // Snap DIP dimensions strictly onto the physical device pixel grid so WPF never leaves 1px fractional edges!
+        double snappedDipW = pxW / dpi.DpiScaleX;
+        double snappedDipH = pxH / dpi.DpiScaleY;
 
-        if (GameHwndHost.ContainerHwnd != IntPtr.Zero)
+        GameBezelBorder.Width = snappedDipW;
+        GameBezelBorder.Height = snappedDipH;
+
+        // TargetHwndHost.OnWindowPositionChanged automatically fires HostResized(actualClientW, actualClientH)
+        // on the WPF Arrange pass immediately after GameBezelBorder resizes.
+        if (!_viewModel.IsRunning)
         {
-            Win32Native.MoveWindow(GameHwndHost.ContainerHwnd, 0, 0, pxW, pxH, true);
+            _viewModel.OnHostResized(pxW, pxH);
         }
-
-        _viewModel.OnHostResized(pxW, pxH);
-    }
-
-    private void OnScreenshotImageMouseMove(object sender, MouseEventArgs e)
-    {
-        var pt = e.GetPosition(ScreenshotViewerContainer);
-        _viewModel.UpdateHoverCoordinates(
-            pt.X,
-            pt.Y,
-            ScreenshotViewerContainer.ActualWidth,
-            ScreenshotViewerContainer.ActualHeight);
-    }
-
-    private void OnScreenshotImageMouseDown(object sender, MouseButtonEventArgs e)
-    {
-        var pt = e.GetPosition(ScreenshotViewerContainer);
-        _ = _viewModel.ClickOnScreenshotPreviewAsync(
-            pt.X,
-            pt.Y,
-            ScreenshotViewerContainer.ActualWidth,
-            ScreenshotViewerContainer.ActualHeight);
     }
 
     public void EnsureVisibleAndActive()
@@ -153,6 +289,7 @@ public partial class MainWindow : Window
 
             var helper = new WindowInteropHelper(this);
             IntPtr hwnd = helper.EnsureHandle();
+            Win32Native.ApplyDarkWindowChrome(hwnd);
 
             Win32Native.ShowWindow(hwnd, Win32Native.SW_SHOWNORMAL);
             Win32Native.ShowWindow(hwnd, Win32Native.SW_RESTORE);
@@ -169,16 +306,7 @@ public partial class MainWindow : Window
             Visibility = Visibility.Visible;
             Show();
             Activate();
-
             Win32Native.SetForegroundWindow(hwnd);
-
-            bool isVisible = Win32Native.IsWindowVisible(hwnd);
-            Win32Native.GetWindowRect(hwnd, out var rect);
-            var dpi = VisualTreeHelper.GetDpi(this);
-            int physicalW = rect.Right - rect.Left;
-            int physicalH = rect.Bottom - rect.Top;
-
-            StudioLogger.Info($"EnsureVisibleAndActive executed. HWND: {hwnd}, IsVisible: {isVisible}, PhysicalRect: [{rect.Left},{rect.Top},{rect.Right},{rect.Bottom}] ({physicalW}x{physicalH} px), Dips: {Width}x{Height}, DpiScale: {dpi.PixelsPerDip:F2}, WindowState: {WindowState}, Visibility: {Visibility}");
         }
         catch (Exception ex)
         {

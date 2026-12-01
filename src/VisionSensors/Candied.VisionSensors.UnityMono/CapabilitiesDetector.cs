@@ -19,12 +19,15 @@ public static class CapabilitiesDetector
         bool hasUgui = HasType("UnityEngine.UI.GraphicRaycaster") && HasType("UnityEngine.UI.Selectable");
         bool hasUiToolkit = HasType("UnityEngine.UIElements.UIDocument") || HasType("UnityEngine.UIElements.VisualElement");
 
-        string pointerMethod = ActivePointerMethod;
-        if (string.IsNullOrEmpty(pointerMethod))
+        string baseMethod = ActivePointerMethod;
+        if (string.IsNullOrEmpty(baseMethod))
         {
-            pointerMethod = hasInputSystem ? "input_system" : (hasLegacy ? "legacy" : "postmessage");
-            ActivePointerMethod = pointerMethod;
+            baseMethod = hasInputSystem ? "input_system" : (hasLegacy ? "legacy" : "postmessage");
+            ActivePointerMethod = baseMethod;
         }
+
+        bool isStrictIsolated = VirtualInputDeviceManager.IsStrictIsolationEnabled;
+        string pointerMethod = baseMethod + (isStrictIsolated ? " [ISOLATED]" : " [PHYSICAL_ACTIVE]");
 
         var caps = new List<string>
         {
@@ -53,7 +56,9 @@ public static class CapabilitiesDetector
             ["uiToolkit"] = hasUiToolkit ? "true" : "false",
             ["inputSystem"] = hasInputSystem ? "true" : "false",
             ["legacyInput"] = hasLegacy ? "true" : "false",
-            ["isolationMode"] = VirtualInputDeviceManager.IsIsolated ? "isolated" : "physical_active"
+            ["isolationMode"] = isStrictIsolated ? "isolated" : "physical_active",
+            ["virtualKeyboard"] = hasInputSystem || hasLegacy ? "true" : "false",
+            ["virtualGamepad"] = hasInputSystem ? "true" : "fallback_keys"
         };
 
         return new VisionCapabilitiesDto

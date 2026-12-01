@@ -53,8 +53,10 @@ internal sealed class BepInEx5ModWorkspaceCapability : IModWorkspaceCapability
                 : Path.Combine(spec.OutputDirectory, spec.ModName);
 
             string patchesDir = Path.Combine(modDir, "Patches");
+            string internalDir = Path.Combine(modDir, "Internal");
             Directory.CreateDirectory(modDir);
             Directory.CreateDirectory(patchesDir);
+            Directory.CreateDirectory(internalDir);
 
             string gameRoot = Directory.Exists(spec.Target.TargetPath)
                 ? spec.Target.TargetPath
@@ -63,12 +65,14 @@ internal sealed class BepInEx5ModWorkspaceCapability : IModWorkspaceCapability
             string projectFilePath = Path.Combine(modDir, $"{spec.ModName}.csproj");
             string mainSourcePath = Path.Combine(modDir, "Plugin.cs");
             string examplePatchPath = Path.Combine(patchesDir, "ExamplePatch.cs");
+            string polyfillsPath = Path.Combine(internalDir, "Polyfills.cs");
             string rootReadmePath = Path.Combine(modDir, "README.md");
             string postBuildDeployPath = Path.Combine(gameRoot, "BepInEx", "plugins", spec.ModName);
 
             await File.WriteAllTextAsync(projectFilePath, UnityMonoTemplateRenderers.RenderCsproj(spec), Encoding.UTF8, ct).ConfigureAwait(false);
             await File.WriteAllTextAsync(mainSourcePath, UnityMonoTemplateRenderers.RenderPlugin(spec), Encoding.UTF8, ct).ConfigureAwait(false);
             await File.WriteAllTextAsync(examplePatchPath, UnityMonoTemplateRenderers.RenderExamplePatch(spec), Encoding.UTF8, ct).ConfigureAwait(false);
+            await File.WriteAllTextAsync(polyfillsPath, UnityMonoTemplateRenderers.RenderCompilerPolyfills(), Encoding.UTF8, ct).ConfigureAwait(false);
             await File.WriteAllTextAsync(rootReadmePath, $"# {spec.ModName}\n\nUnity Mono mod targeting `{spec.Target.Name}` via BepInEx 5.\n", Encoding.UTF8, ct).ConfigureAwait(false);
 
             if (spec.IncludeAssetPipeline)

@@ -159,7 +159,7 @@ internal sealed class BepInEx5EnvironmentSetupCapability : IEnvironmentSetupCapa
             string configPath = Path.Combine(configDir, "BepInEx.cfg");
             Directory.CreateDirectory(configDir);
 
-            if (!File.Exists(configPath) || spec.EnableConsoleLogging)
+            if (!File.Exists(configPath))
             {
                 string cfgContent = UnityMonoTemplateRenderers.RenderBepInExConfig(spec.EnableConsoleLogging);
                 await File.WriteAllTextAsync(configPath, cfgContent, ct).ConfigureAwait(false);
@@ -167,6 +167,15 @@ internal sealed class BepInEx5EnvironmentSetupCapability : IEnvironmentSetupCapa
                 if (!installedRelativePaths.Contains(relCfgPath))
                 {
                     installedRelativePaths.Add(relCfgPath);
+                }
+            }
+            else
+            {
+                string existingCfg = await File.ReadAllTextAsync(configPath, ct).ConfigureAwait(false);
+                string updatedCfg = UnityMonoTemplateRenderers.UpdateBepInExConsoleSetting(existingCfg, spec.EnableConsoleLogging);
+                if (!string.Equals(existingCfg, updatedCfg, StringComparison.Ordinal))
+                {
+                    await File.WriteAllTextAsync(configPath, updatedCfg, ct).ConfigureAwait(false);
                 }
             }
 
@@ -189,7 +198,7 @@ internal sealed class BepInEx5EnvironmentSetupCapability : IEnvironmentSetupCapa
                 Version: version,
                 Architecture: architecture,
                 FilesInstalledCount: installedRelativePaths.Count,
-                ConsoleLoggingConfigured: true,
+                ConsoleLoggingConfigured: spec.EnableConsoleLogging,
                 ManifestPath: manifestPath,
                 SensorInstalled: sensorInstalled));
         }
@@ -278,10 +287,15 @@ internal sealed class BepInEx5EnvironmentSetupCapability : IEnvironmentSetupCapa
         }
     }
 
-    private static bool TryDeployVisionSensor(string gameRoot, string? runtimeFramework, List<string> installedRelativePaths)
+    internal static bool TryDeployVisionSensor(
+        string gameRoot,
+        string? runtimeFramework,
+        List<string>? installedRelativePaths = null)
     {
         try
         {
+            RemoveLegacyVisionBridge(gameRoot);
+
             string tfm = string.Equals(runtimeFramework, "net35", StringComparison.OrdinalIgnoreCase) ? "net35" : "net472";
             string? sensorDll = FindBuiltSensorFile(tfm, "Candied.VisionSensors.UnityMono.dll");
             string? protoDll = FindBuiltSensorFile(tfm, "Candied.Vision.Protocol.dll");
@@ -299,10 +313,14 @@ internal sealed class BepInEx5EnvironmentSetupCapability : IEnvironmentSetupCapa
             File.Copy(sensorDll, destSensor, overwrite: true);
             File.Copy(protoDll, destProto, overwrite: true);
 
-            const string relSensor = "BepInEx/plugins/Candied.VisionSensor/Candied.VisionSensors.UnityMono.dll";
-            const string relProto = "BepInEx/plugins/Candied.VisionSensor/Candied.Vision.Protocol.dll";
-            if (!installedRelativePaths.Contains(relSensor)) installedRelativePaths.Add(relSensor);
-            if (!installedRelativePaths.Contains(relProto)) installedRelativePaths.Add(relProto);
+            if (installedRelativePaths != null)
+            {
+                const string relSensor = "BepInEx/plugins/Candied.VisionSensor/Candied.VisionSensors.UnityMono.dll";
+                const string relProto = "BepInEx/plugins/Candied.VisionSensor/Candied.Vision.Protocol.dll";
+                if (!installedRelativePaths.Contains(relSensor)) installedRelativePaths.Add(relSensor);
+                if (!installedRelativePaths.Contains(relProto)) installedRelativePaths.Add(relProto);
+            }
+
             return true;
         }
         catch
@@ -311,9 +329,53 @@ internal sealed class BepInEx5EnvironmentSetupCapability : IEnvironmentSetupCapa
         }
     }
 
+    internal static int RemoveLegacyVisionBridge(string gameRoot)
+    {
+        int removed = 0;
+        try
+        {
+            string pluginsRoot = Path.Combine(gameRoot, "BepInEx", "plugins");
+            if (!Directory.Exists(pluginsRoot))
+            {
+                return 0;
+            }
+
+            string legacyDir = Path.Combine(pluginsRoot, "Candied.VisionBridge");
+            if (Directory.Exists(legacyDir))
+            {
+                foreach (var f in Directory.GetFiles(legacyDir, "*", SearchOption.AllDirectories))
+                {
+                    File.Delete(f);
+                    removed++;
+                }
+
+                Directory.Delete(legacyDir, recursive: true);
+            }
+
+            string looseLegacyDll = Path.Combine(pluginsRoot, "Candied.VisionBridge.dll");
+            if (File.Exists(looseLegacyDll))
+            {
+                File.Delete(looseLegacyDll);
+                removed++;
+            }
+        }
+        catch
+        {
+        }
+
+        return removed;
+    }
+
     private static string? FindBuiltSensorFile(string tfm, string fileName)
     {
-        string? dir = AppContext.BaseDirectory;
+        string baseDir = AppContext.BaseDirectory;
+        string bundled = Path.Combine(baseDir, "VisionSensors", tfm, fileName);
+        if (File.Exists(bundled))
+        {
+            return bundled;
+        }
+
+        string? dir = baseDir;
         for (int i = 0; i < 6 && dir != null; i++)
         {
             foreach (var cfg in new[] { "Release", "Debug" })

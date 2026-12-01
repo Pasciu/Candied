@@ -6,9 +6,9 @@ Candied has completed **Phase 1: Multi-Platform Architectural Foundation**, refa
 
 * **All verification gates (`./check.ps1` & `./setup.ps1`):** PASSING
   - `dotnet format --verify-no-changes`: 0 formatting violations
-  - `dotnet build --configuration Release /p:TreatWarningsAsErrors=true`: 0 warnings, 0 errors across all 12 projects
-  - `dotnet test --configuration Release`: **71 passing automated tests** (`9` `ArchUnitNET` boundary invariants in `Candied.ArchitectureTests` + `62` unit, SQLite FTS5 integration, Unity Mono platform integration, security, and full vertical-slice E2E tests in `Candied.Tests`)
-  - **30 MCP tools advertised** (`29` engine-agnostic Core & Vision v2.0 tools + `1` dynamically discovered `unity-add-reference` tool via `IPlatformToolProvider`)
+  - `dotnet build --configuration Release /p:TreatWarningsAsErrors=true`: 0 warnings, 0 errors across all 12 projects + native `Candied.ViewportShim64.dll` / `Candied.ViewportShim32.dll` / `Candied.ShimInjector32.exe`
+  - `dotnet test --configuration Release`: **87 passing automated tests** (`9` `ArchUnitNET` boundary invariants in `Candied.ArchitectureTests` + `78` unit, SQLite FTS5 & schema-migration integration, Unity Mono platform integration, native viewport shim injection/IPC, log streaming/window isolation, security, and full vertical-slice E2E tests in `Candied.Tests`)
+  - **33 MCP tools advertised** (`31` engine-agnostic Core & Vision v2.0 tools including `request-human-action` Co-Pilot testing and `capture-clip` rolling contact-sheets + `2` dynamically discovered `unity.mono` tools: `unity-add-reference` and `unity-install-sensor`)
 
 ---
 
@@ -21,13 +21,13 @@ Candied has completed **Phase 1: Multi-Platform Architectural Foundation**, refa
 | `src/Candied.Infrastructure` | `net9.0` | Shared SQLite symbol + FTS5 code index, SQLite asset index, 3-Zone storage helper, Knowledge Hub generator, and universal `generic.window` fallback platform. | Complete |
 | `src/Candied.Vision.Protocol` | `net35;net472;netstandard2.0;net9.0` | Zero-dependency Vision v2.0 HTTP wire DTOs, `JsonLite`, `CoordinateConverter`, `MainThreadDispatcher`, and `VirtualInputStateTracker`. | Complete |
 | `src/Candied.Vision` | `net9.0` | Host-side 2-Tier Vision ports/adapters, `WindowLaunchProfileBuilder` (PC + Emulator `runnerPath`), 3-channel input & `GameControlProfile` (`controls.json`), and `PurePngDecoder`. | Complete |
-| `src/Candied.Studio` | `net9.0-windows` | **100% pure standalone 2-Tier Live Vision & Window Host** (`BaseWindow` Win32 capture/input + automatic `SensorBridge` upgrade, plus interactive `🎮 Comandi` tab). Zero references to `Core`, decompilers, or mod compilers. | Complete |
+| `src/Candied.Studio` | `net9.0-windows` | **100% pure standalone 2-Tier Live Vision & Window Host** with tear-free `CandiedViewportHost` Win32 embedding, in-process `1920×1080` Virtual Viewport (`Candied.ViewportShim64/32` + `DXGI_SCALING_STRETCH`), dark obsidian theme (`StudioTheme.xaml`), and non-overlaid `Sessione` Human–AI feedback panel. Zero references to `Core`, decompilers, or mod compilers. | Complete |
 | `src/Platforms/Candied.Platforms.Unity.Shared` | `net9.0` | Shared Unity inspector (Mono vs IL2CPP detection, PE headers, engine version), `AssetsTools.NET` offline asset pipeline, `InputManager`/`.inputactions` control extractor, and BepInEx log parser. | Complete |
 | `src/Platforms/Candied.Platforms.Unity.Mono` | `net9.0` | `unity.mono` platform implementation: ILSpy `extract-code`, BepInEx 5 `setup`/`rollback`, Harmony C# `scaffold`/`build`, and dynamic `unity-add-reference` tool. | Complete |
 | `src/VisionSensors/Candied.VisionSensors.UnityMono` | `net35;net472` | In-game BepInEx 5 HTTP Vision v2.0 sensor with isolated virtual mouse/keyboard/gamepad, uGUI inspection, and generic scene graph nodes. | Complete |
 | `src/Candied.Agent` | `net9.0` | Composition root, JSON-RPC 2.0 MCP stdio server, and CLI dispatcher. | Complete |
 | `tests/Candied.ArchitectureTests` | `net9.0` / `net9.0-windows` | `ArchUnitNET` structural boundary, purity, agnosticism, Studio isolation, and single-port adapter enforcement. | Complete (9/9) |
-| `tests/Candied.Tests` | `net9.0` / `net9.0-windows` | Unit, integration, security, and vertical-slice E2E test suite. | Complete (62/62) |
+| `tests/Candied.Tests` | `net9.0` / `net9.0-windows` | Unit, integration, security, and vertical-slice E2E test suite. | Complete (78/78) |
 
 ---
 
@@ -35,9 +35,11 @@ Candied has completed **Phase 1: Multi-Platform Architectural Foundation**, refa
 
 1. **Universal Target & Emulator Support (`targetPath` + optional `runnerPath`):**
    - Replaces legacy `gameDirectory` and eliminates the blocking `registered_games.json` allowlist. Any PC game directory/executable or ROM/ISO + Emulator can be inspected (`inspect`) and launched directly (`game-launch`), with non-blocking recent history (`recent-targets`).
-2. **2-Tier Live Vision (`BaseWindow` + `SensorBridge`):**
-   - **Tier 1 (`BaseWindow`):** Immediate external window screenshot (`PrintWindow`/`BitBlt`) and 3-channel Win32 input dispatch on *any* hosted game or emulator without requiring an in-game plugin.
-   - **Tier 2 (`SensorBridge`):** Automatic upgrade when an engine sensor connects over `Candied.Vision.Protocol` v2.0.
+2. **2-Tier Live Vision (`BaseWindow` + `SensorBridge`), In-Process Virtual Viewport, Co-Pilot Testing & Rolling Clips:**
+   - **Tier 1 (`BaseWindow` + `Candied.ViewportShim`):** Keeps the hosted process inside a single embedded `WS_CHILD` viewport locked internally at `1920 × 1080` (hot-switchable across 16:9 / 4:3 presets) via `Candied.ViewportShim64/32` (`DXGI_SCALING_STRETCH`, `GetClientRect`/`WM_SIZE` virtualization, 2D/3D mouse coordinate mapping, and on-demand GPU frame capture over `Local\CandiedViewport_<pid>`), with automatic deferred-resize fallback for non-DXGI legacy executables and non-hijacking 3-channel Win32 input dispatch (`WM_CANDIED_SYNTH_MOUSE`, `WM_KEYDOWN/UP`).
+   - **Tier 2 (`SensorBridge`):** Automatic upgrade when an engine sensor connects over `Candied.Vision.Protocol` v2.0, keeping embedded `WS_CHILD` windows active at full **60 FPS** (`EnumChildWindows` + `WM_ACTIVATE` + `Application.isFocused` override) and providing non-destructive shared virtual `Mouse`, `Keyboard`, and `Gamepad` devices on `UnityEngine.InputSystem` alongside physical user controls.
+   - **Human-in-the-Loop Session Panel (`request-human-action`):** Opens a non-intrusive verification card and text composer inside `Candied.Studio`'s right-hand `Sessione` panel (never overlaid on gameplay, with explicit Win32-to-WPF keyboard focus handoff) so the user can test at 60 FPS and send comments + screenshots back to the agent.
+   - **Temporal Clip Capture (`capture-clip`):** Host-side `FrameRingBuffer` + `PurePngContactSheetBuilder` composes labeled multi-frame PNG contact-sheets from the last N seconds of gameplay with zero game render-thread overhead.
 3. **3-Channel Input & Hybrid Semantic Control Mapping (`controls.json`):**
    - Native support for `Mouse` (`pointer`), `Keyboard`, and `Gamepad` (`send-input`), plus semantic control profiles (`get-controls`, `set-controls`, `trigger-action`) editable from both MCP/CLI and Studio's **🎮 Comandi** tab.
 4. **Clean Cut on MCP/CLI Contracts:**

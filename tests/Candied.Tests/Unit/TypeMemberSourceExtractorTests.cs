@@ -63,4 +63,14 @@ public class TypeMemberSourceExtractorTests
 
         Assert.Equal(string.Empty, extracted);
     }
+
+    [Fact]
+    public void ExtractMatchingMembersWithScope_FallsBackToMethodBodyWhenHeaderDoesNotMatch()
+    {
+        var (extracted, matchedInBody) = TypeMemberSourceExtractor.ExtractMatchingMembersWithScope(SampleClass, "Trigger(");
+
+        Assert.True(matchedInBody);
+        Assert.Contains("public void PlayIdleAnimation()", extracted);
+        Assert.DoesNotContain("UpdateWalkCycle", extracted);
+    }
 }

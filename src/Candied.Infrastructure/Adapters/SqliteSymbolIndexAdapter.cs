@@ -78,7 +78,7 @@ internal sealed class SqliteSymbolIndexAdapter : ISymbolIndex
             Directory.CreateDirectory(dir);
         }
 
-        return $"Data Source={dbPath}";
+        return $"Data Source={dbPath};Pooling=False";
     }
 
     public async Task<Result<Unit, IndexError>> IndexCSharpSourceTreeAsync(
@@ -251,19 +251,26 @@ internal sealed class SqliteSymbolIndexAdapter : ISymbolIndex
 
             if (query.EnumOnly)
             {
-                queryConditions.Add("kind = 0 AND signature LIKE '%enum %'");
+                queryConditions.Add("(kind = 7 OR (kind = 0 AND signature LIKE '%enum %'))");
             }
             else if (query.ExactKind.HasValue)
             {
-                queryConditions.Add("kind = @exactKind");
-                cmd.Parameters.AddWithValue("@exactKind", (int)query.ExactKind.Value);
+                if (query.ExactKind.Value == SymbolKind.Enum)
+                {
+                    queryConditions.Add("(kind = 7 OR (kind = 0 AND signature LIKE '%enum %'))");
+                }
+                else
+                {
+                    queryConditions.Add("kind = @exactKind");
+                    cmd.Parameters.AddWithValue("@exactKind", (int)query.ExactKind.Value);
+                }
             }
             else
             {
                 switch (query.Filter)
                 {
                     case SymbolKindFilter.TypeOnly:
-                        queryConditions.Add("kind IN (0, 1, 2)");
+                        queryConditions.Add("kind IN (0, 1, 2, 7)");
                         break;
                     case SymbolKindFilter.MemberOnly:
                         queryConditions.Add("kind IN (3, 4, 5, 6)");
@@ -353,7 +360,7 @@ internal sealed class SqliteSymbolIndexAdapter : ISymbolIndex
 
             await using var cmd = connection.CreateCommand();
             cmd.CommandText = @"
-                SELECT full_name, namespace, base_type, interfaces_json, fields_json, methods_json, raw_source_code
+                SELECT full_name, namespace, base_type, interfaces_json, fields_json, properties_json, methods_json, raw_source_code, kind
                 FROM type_details
                 WHERE full_name = @full_name OR full_name LIKE @generic_prefix
                 ORDER BY CASE WHEN full_name = @full_name THEN 0 ELSE 1 END, length(full_name) ASC
@@ -372,11 +379,14 @@ internal sealed class SqliteSymbolIndexAdapter : ISymbolIndex
             string? baseType = reader.IsDBNull(2) ? null : reader.GetString(2);
             string interfacesJson = reader.GetString(3);
             string fieldsJson = reader.GetString(4);
-            string methodsJson = reader.GetString(5);
-            string rawSource = reader.GetString(6);
+            string propertiesJson = reader.IsDBNull(5) ? "[]" : reader.GetString(5);
+            string methodsJson = reader.GetString(6);
+            string rawSource = reader.GetString(7);
+            SymbolKind typeKind = reader.IsDBNull(8) ? SymbolKind.Class : (SymbolKind)reader.GetInt32(8);
 
             var interfaces = JsonSerializer.Deserialize<List<string>>(interfacesJson) ?? [];
             var fields = JsonSerializer.Deserialize<List<string>>(fieldsJson) ?? [];
+            var properties = JsonSerializer.Deserialize<List<string>>(propertiesJson) ?? [];
             var methods = JsonSerializer.Deserialize<List<string>>(methodsJson) ?? [];
 
             await reader.CloseAsync().ConfigureAwait(false);
@@ -386,7 +396,7 @@ internal sealed class SqliteSymbolIndexAdapter : ISymbolIndex
             await using (var symCmd = connection.CreateCommand())
             {
                 symCmd.CommandText = @"
-                    SELECT module_name, relative_source_path
+                    SELECT module_name, relative_source_path, kind
                     FROM symbols
                     WHERE full_name = @full_name
                     LIMIT 1;";
@@ -396,6 +406,10 @@ internal sealed class SqliteSymbolIndexAdapter : ISymbolIndex
                 {
                     moduleName = symReader.GetString(0);
                     relativeSourcePath = symReader.GetString(1);
+                    if (typeKind == SymbolKind.Class && !symReader.IsDBNull(2))
+                    {
+                        typeKind = (SymbolKind)symReader.GetInt32(2);
+                    }
                 }
             }
 
@@ -408,7 +422,9 @@ internal sealed class SqliteSymbolIndexAdapter : ISymbolIndex
                 MethodSignatures: methods,
                 RawSourceCode: rawSource,
                 ModuleName: moduleName,
-                RelativeSourcePath: relativeSourcePath));
+                RelativeSourcePath: relativeSourcePath,
+                PropertySignatures: properties,
+                Kind: typeKind));
         }
         catch (Exception ex)
         {
@@ -518,7 +534,9 @@ internal sealed class SqliteSymbolIndexAdapter : ISymbolIndex
         }
         else if (connStr.StartsWith("Data Source=", StringComparison.OrdinalIgnoreCase))
         {
-            _lastIndexedDatabasePath = connStr["Data Source=".Length..];
+            string rest = connStr["Data Source=".Length..];
+            int semi = rest.IndexOf(';', StringComparison.Ordinal);
+            _lastIndexedDatabasePath = semi >= 0 ? rest[..semi] : rest;
         }
     }
 
@@ -586,16 +604,18 @@ internal sealed class SqliteSymbolIndexAdapter : ISymbolIndex
         await using var insertDetailCmd = connection.CreateCommand();
         insertDetailCmd.Transaction = transaction;
         insertDetailCmd.CommandText = @"
-            INSERT OR REPLACE INTO type_details (full_name, namespace, base_type, interfaces_json, fields_json, methods_json, raw_source_code)
-            VALUES (@full_name, @namespace, @base_type, @interfaces_json, @fields_json, @methods_json, @raw_source_code);";
+            INSERT OR REPLACE INTO type_details (full_name, namespace, base_type, interfaces_json, fields_json, properties_json, methods_json, raw_source_code, kind)
+            VALUES (@full_name, @namespace, @base_type, @interfaces_json, @fields_json, @properties_json, @methods_json, @raw_source_code, @kind);";
 
         var dFullName = insertDetailCmd.Parameters.Add("@full_name", SqliteType.Text);
         var dNamespace = insertDetailCmd.Parameters.Add("@namespace", SqliteType.Text);
         var dBaseType = insertDetailCmd.Parameters.Add("@base_type", SqliteType.Text);
         var dInterfaces = insertDetailCmd.Parameters.Add("@interfaces_json", SqliteType.Text);
         var dFields = insertDetailCmd.Parameters.Add("@fields_json", SqliteType.Text);
+        var dProperties = insertDetailCmd.Parameters.Add("@properties_json", SqliteType.Text);
         var dMethods = insertDetailCmd.Parameters.Add("@methods_json", SqliteType.Text);
         var dRawSource = insertDetailCmd.Parameters.Add("@raw_source_code", SqliteType.Text);
+        var dKind = insertDetailCmd.Parameters.Add("@kind", SqliteType.Integer);
 
         foreach (var detail in typeDetails)
         {
@@ -604,8 +624,10 @@ internal sealed class SqliteSymbolIndexAdapter : ISymbolIndex
             dBaseType.Value = (object?)detail.BaseType ?? DBNull.Value;
             dInterfaces.Value = JsonSerializer.Serialize(detail.Interfaces);
             dFields.Value = JsonSerializer.Serialize(detail.FieldSignatures);
+            dProperties.Value = JsonSerializer.Serialize(detail.PropertySignatures ?? Array.Empty<string>());
             dMethods.Value = JsonSerializer.Serialize(detail.MethodSignatures);
             dRawSource.Value = detail.RawSourceCode;
+            dKind.Value = (int)detail.Kind;
             await insertDetailCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
 
@@ -715,32 +737,52 @@ internal sealed class SqliteSymbolIndexAdapter : ISymbolIndex
 
     private static async Task InitializeSchemaAsync(SqliteConnection connection, CancellationToken ct)
     {
+        await using (var baseCmd = connection.CreateCommand())
+        {
+            baseCmd.CommandText = @"
+                CREATE TABLE IF NOT EXISTS symbols (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    full_name TEXT NOT NULL,
+                    kind INTEGER NOT NULL,
+                    namespace TEXT NOT NULL,
+                    module_name TEXT NOT NULL DEFAULT 'PrimaryModule',
+                    signature TEXT NOT NULL,
+                    relative_source_path TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS type_details (
+                    full_name TEXT PRIMARY KEY,
+                    namespace TEXT NOT NULL,
+                    base_type TEXT,
+                    interfaces_json TEXT NOT NULL,
+                    fields_json TEXT NOT NULL,
+                    properties_json TEXT NOT NULL DEFAULT '[]',
+                    methods_json TEXT NOT NULL,
+                    raw_source_code TEXT NOT NULL,
+                    kind INTEGER NOT NULL DEFAULT 0
+                );
+
+                CREATE TABLE IF NOT EXISTS indexed_modules (
+                    module_name TEXT PRIMARY KEY,
+                    source_directory TEXT NOT NULL,
+                    source_file_count INTEGER NOT NULL,
+                    latest_file_write_time_ticks INTEGER NOT NULL,
+                    indexed_at_utc TEXT NOT NULL
+                );";
+
+            await baseCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+
+        await EnsureColumnExistsAsync(connection, "symbols", "module_name", "TEXT NOT NULL DEFAULT 'PrimaryModule'", ct).ConfigureAwait(false);
+        await EnsureColumnExistsAsync(connection, "type_details", "properties_json", "TEXT NOT NULL DEFAULT '[]'", ct).ConfigureAwait(false);
+        await EnsureColumnExistsAsync(connection, "type_details", "kind", "INTEGER NOT NULL DEFAULT 0", ct).ConfigureAwait(false);
+
         await using var cmd = connection.CreateCommand();
         cmd.CommandText = @"
-            CREATE TABLE IF NOT EXISTS symbols (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                full_name TEXT NOT NULL,
-                kind INTEGER NOT NULL,
-                namespace TEXT NOT NULL,
-                module_name TEXT NOT NULL,
-                signature TEXT NOT NULL,
-                relative_source_path TEXT NOT NULL
-            );
-
             CREATE INDEX IF NOT EXISTS idx_symbols_full_name ON symbols(full_name);
             CREATE INDEX IF NOT EXISTS idx_symbols_namespace ON symbols(namespace);
             CREATE INDEX IF NOT EXISTS idx_symbols_kind ON symbols(kind);
             CREATE INDEX IF NOT EXISTS idx_symbols_module ON symbols(module_name);
-
-            CREATE TABLE IF NOT EXISTS type_details (
-                full_name TEXT PRIMARY KEY,
-                namespace TEXT NOT NULL,
-                base_type TEXT,
-                interfaces_json TEXT NOT NULL,
-                fields_json TEXT NOT NULL,
-                methods_json TEXT NOT NULL,
-                raw_source_code TEXT NOT NULL
-            );
 
             CREATE VIRTUAL TABLE IF NOT EXISTS type_source_fts USING fts5(
                 full_name UNINDEXED,
@@ -764,16 +806,38 @@ internal sealed class SqliteSymbolIndexAdapter : ISymbolIndex
                 VALUES('delete', old.rowid, old.full_name, old.raw_source_code);
                 INSERT INTO type_source_fts(rowid, full_name, raw_source_code)
                 VALUES (new.rowid, new.full_name, new.raw_source_code);
-            END;
-
-            CREATE TABLE IF NOT EXISTS indexed_modules (
-                module_name TEXT PRIMARY KEY,
-                source_directory TEXT NOT NULL,
-                source_file_count INTEGER NOT NULL,
-                latest_file_write_time_ticks INTEGER NOT NULL,
-                indexed_at_utc TEXT NOT NULL
-            );";
+            END;";
 
         await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    private static async Task EnsureColumnExistsAsync(
+        SqliteConnection connection,
+        string tableName,
+        string columnName,
+        string columnDefSql,
+        CancellationToken ct)
+    {
+        bool exists = false;
+        await using (var pragmaCmd = connection.CreateCommand())
+        {
+            pragmaCmd.CommandText = $"PRAGMA table_info({tableName});";
+            await using var reader = await pragmaCmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                if (string.Equals(reader.GetString(1), columnName, StringComparison.OrdinalIgnoreCase))
+                {
+                    exists = true;
+                    break;
+                }
+            }
+        }
+
+        if (!exists)
+        {
+            await using var alterCmd = connection.CreateCommand();
+            alterCmd.CommandText = $"ALTER TABLE {tableName} ADD COLUMN {columnName} {columnDefSql};";
+            await alterCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
     }
 }

@@ -9,6 +9,9 @@ internal sealed class Win32WindowEmbedder : IWindowEmbedder
     {
         currentStyle &= ~Win32Native.WS_POPUP;
         currentStyle &= ~Win32Native.WS_CAPTION;
+        currentStyle &= ~Win32Native.WS_BORDER;
+        currentStyle &= ~Win32Native.WS_DLGFRAME;
+        currentStyle &= ~Win32Native.WS_SYSMENU;
         currentStyle &= ~Win32Native.WS_THICKFRAME;
         currentStyle &= ~Win32Native.WS_MINIMIZEBOX;
         currentStyle &= ~Win32Native.WS_MAXIMIZEBOX;
@@ -16,8 +19,21 @@ internal sealed class Win32WindowEmbedder : IWindowEmbedder
         currentStyle |= Win32Native.WS_CHILD;
         currentStyle |= Win32Native.WS_VISIBLE;
         currentStyle |= Win32Native.WS_CLIPCHILDREN;
+        currentStyle |= Win32Native.WS_CLIPSIBLINGS;
 
         return currentStyle;
+    }
+
+    public int CalculateChildExtendedWindowStyle(int currentExStyle)
+    {
+        currentExStyle &= ~Win32Native.WS_EX_DLGMODALFRAME;
+        currentExStyle &= ~Win32Native.WS_EX_WINDOWEDGE;
+        currentExStyle &= ~Win32Native.WS_EX_CLIENTEDGE;
+        currentExStyle &= ~Win32Native.WS_EX_STATICEDGE;
+        currentExStyle &= ~Win32Native.WS_EX_APPWINDOW;
+        currentExStyle &= ~Win32Native.WS_EX_TOOLWINDOW;
+
+        return currentExStyle;
     }
 
     public bool EmbedWindow(IntPtr childHwnd, IntPtr parentHwnd, int width, int height)
@@ -27,35 +43,56 @@ internal sealed class Win32WindowEmbedder : IWindowEmbedder
             return false;
         }
 
-        IntPtr currentLong = Win32Native.GetWindowLongPtr(childHwnd, Win32Native.GWL_STYLE);
-        int currentStyle = currentLong.ToInt32();
+        int currentStyle = Win32Native.GetWindowLongPtr(childHwnd, Win32Native.GWL_STYLE).ToInt32();
         int newStyle = CalculateChildWindowStyle(currentStyle);
-        Win32Native.SetWindowLongPtr(childHwnd, Win32Native.GWL_STYLE, new IntPtr(newStyle));
+        if (newStyle != currentStyle)
+        {
+            _ = Win32Native.SetWindowLongPtr(childHwnd, Win32Native.GWL_STYLE, new IntPtr(newStyle));
+        }
 
-        _ = Win32Native.SetParent(childHwnd, parentHwnd);
+        int currentExStyle = Win32Native.GetWindowLongPtr(childHwnd, Win32Native.GWL_EXSTYLE).ToInt32();
+        int newExStyle = CalculateChildExtendedWindowStyle(currentExStyle);
+        if (newExStyle != currentExStyle)
+        {
+            _ = Win32Native.SetWindowLongPtr(childHwnd, Win32Native.GWL_EXSTYLE, new IntPtr(newExStyle));
+        }
 
-        bool positioned = Win32Native.SetWindowPos(
+        if (Win32Native.GetParent(childHwnd) != parentHwnd)
+        {
+            _ = Win32Native.SetParent(childHwnd, parentHwnd);
+        }
+
+        return Win32Native.SetWindowPos(
             childHwnd,
             IntPtr.Zero,
             0,
             0,
             Math.Max(1, width),
             Math.Max(1, height),
-            Win32Native.SWP_NOZORDER | Win32Native.SWP_FRAMECHANGED | Win32Native.SWP_SHOWWINDOW);
-
-        return positioned;
+            Win32Native.SWP_NOZORDER | Win32Native.SWP_NOACTIVATE | Win32Native.SWP_FRAMECHANGED | Win32Native.SWP_SHOWWINDOW);
     }
 
     public bool ResizeEmbeddedWindow(IntPtr childHwnd, int width, int height)
     {
-        return ResizeEmbeddedWindow(childHwnd, 0, 0, width, height);
+        return ResizeEmbeddedWindow(childHwnd, 0, 0, width, height, synchronous: false);
     }
 
     public bool ResizeEmbeddedWindow(IntPtr childHwnd, int x, int y, int width, int height)
     {
+        return ResizeEmbeddedWindow(childHwnd, x, y, width, height, synchronous: false);
+    }
+
+    public bool ResizeEmbeddedWindow(IntPtr childHwnd, int x, int y, int width, int height, bool synchronous)
+    {
         if (childHwnd == IntPtr.Zero)
         {
             return false;
+        }
+
+        uint flags = Win32Native.SWP_NOZORDER | Win32Native.SWP_NOACTIVATE;
+        if (!synchronous)
+        {
+            flags |= Win32Native.SWP_ASYNCWINDOWPOS;
         }
 
         return Win32Native.SetWindowPos(
@@ -65,6 +102,6 @@ internal sealed class Win32WindowEmbedder : IWindowEmbedder
             y,
             Math.Max(1, width),
             Math.Max(1, height),
-            Win32Native.SWP_NOZORDER | Win32Native.SWP_NOACTIVATE | Win32Native.SWP_SHOWWINDOW);
+            flags);
     }
 }

@@ -94,7 +94,9 @@ public static class ViewportCalculator
         double availableDipHeight,
         double dpiScaleX,
         double dpiScaleY,
-        string? presetKey = "auto_16_9")
+        string? presetKey = "auto_16_9",
+        int internalWidth = ReferenceDesignWidth,
+        int internalHeight = ReferenceDesignHeight)
     {
         double scaleX = dpiScaleX > 0 ? dpiScaleX : 1.0;
         double scaleY = dpiScaleY > 0 ? dpiScaleY : 1.0;
@@ -102,31 +104,49 @@ public static class ViewportCalculator
         int availPxW = Math.Max(320, (int)Math.Floor(availableDipWidth * scaleX));
         int availPxH = Math.Max(180, (int)Math.Floor(availableDipHeight * scaleY));
 
+        if (string.Equals(presetKey, "fill", StringComparison.OrdinalIgnoreCase))
+        {
+            int fillPxW = Math.Max(320, availPxW & ~1);
+            int fillPxH = Math.Max(180, availPxH & ~1);
+            return (fillPxW / scaleX, fillPxH / scaleY, fillPxW, fillPxH);
+        }
+
+        int effectiveInternalW = internalWidth > 0 ? internalWidth : ReferenceDesignWidth;
+        int effectiveInternalH = internalHeight > 0 ? internalHeight : ReferenceDesignHeight;
+
         int maxPxW = int.MaxValue;
         int maxPxH = int.MaxValue;
+        int designW = effectiveInternalW;
+        int designH = effectiveInternalH;
 
         if (string.Equals(presetKey, "960x540", StringComparison.OrdinalIgnoreCase))
         {
             maxPxW = 960;
             maxPxH = 540;
+            designW = ReferenceDesignWidth;
+            designH = ReferenceDesignHeight;
         }
         else if (string.Equals(presetKey, "1280x720", StringComparison.OrdinalIgnoreCase))
         {
             maxPxW = 1280;
             maxPxH = 720;
+            designW = ReferenceDesignWidth;
+            designH = ReferenceDesignHeight;
         }
         else if (string.Equals(presetKey, "1920x1080", StringComparison.OrdinalIgnoreCase))
         {
             maxPxW = 1920;
             maxPxH = 1080;
+            designW = ReferenceDesignWidth;
+            designH = ReferenceDesignHeight;
         }
 
         int boundedPxW = Math.Min(availPxW, maxPxW);
         int boundedPxH = Math.Min(availPxH, maxPxH);
 
-        var (_, _, strictPxW, strictPxH) = CalculateLetterbox(boundedPxW, boundedPxH, ReferenceDesignWidth, ReferenceDesignHeight);
-        strictPxW = Math.Max(320, strictPxW);
-        strictPxH = Math.Max(180, strictPxH);
+        var (_, _, strictPxW, strictPxH) = CalculateLetterbox(boundedPxW, boundedPxH, designW, designH);
+        strictPxW = Math.Max(320, strictPxW & ~1);
+        strictPxH = Math.Max(180, strictPxH & ~1);
 
         double dipW = strictPxW / scaleX;
         double dipH = strictPxH / scaleY;

@@ -22,6 +22,38 @@ internal static partial class MsBuildDiagnosticParser
     [GeneratedRegex(@"'([A-Za-z0-9_.\-]+),\s*Version=", RegexOptions.CultureInvariant)]
     private static partial Regex AssemblyDisplayNameRegex();
 
+    [GeneratedRegex(@"assembly\s+'([A-Za-z0-9_.\-]+)(?:,|')", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex ForwardedAssemblyNameRegex();
+
+    private static readonly (string Token, string ModuleName)[] KnownUnityTypeAndNamespaceHints =
+    [
+        ("GUIStyle", "UnityEngine.IMGUIModule"),
+        ("GUILayout", "UnityEngine.IMGUIModule"),
+        ("GUIContent", "UnityEngine.IMGUIModule"),
+        ("GUI", "UnityEngine.IMGUIModule"),
+        ("Event", "UnityEngine.IMGUIModule"),
+        ("TMPro", "Unity.TextMeshPro"),
+        ("TextMeshProUGUI", "Unity.TextMeshPro"),
+        ("TMP_Text", "Unity.TextMeshPro"),
+        ("UnityEngine.UI", "UnityEngine.UI"),
+        ("CanvasScaler", "UnityEngine.UI"),
+        ("GraphicRaycaster", "UnityEngine.UI"),
+        ("InputSystem", "Unity.InputSystem"),
+        ("Keyboard", "Unity.InputSystem"),
+        ("Gamepad", "Unity.InputSystem"),
+        ("AudioSource", "UnityEngine.AudioModule"),
+        ("AudioClip", "UnityEngine.AudioModule"),
+        ("Collider2D", "UnityEngine.Physics2DModule"),
+        ("Rigidbody2D", "UnityEngine.Physics2DModule"),
+        ("Physics2D", "UnityEngine.Physics2DModule"),
+        ("Collider", "UnityEngine.PhysicsModule"),
+        ("Rigidbody", "UnityEngine.PhysicsModule"),
+        ("Physics", "UnityEngine.PhysicsModule"),
+        ("Animator", "UnityEngine.AnimationModule"),
+        ("ParticleSystem", "UnityEngine.ParticleSystemModule"),
+        ("ImageConversion", "UnityEngine.ImageConversionModule")
+    ];
+
     public static List<BuildDiagnostic> ParseDiagnostics(string output)
     {
         var diagnostics = new List<BuildDiagnostic>();
@@ -30,6 +62,7 @@ internal static partial class MsBuildDiagnosticParser
             return diagnostics;
         }
 
+        var seenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var lines = output.Split(LineSeparators, StringSplitOptions.RemoveEmptyEntries);
         foreach (var line in lines)
         {
@@ -43,15 +76,27 @@ internal static partial class MsBuildDiagnosticParser
                     ? DiagnosticSeverity.Warning
                     : DiagnosticSeverity.Info;
 
+            string code = match.Groups["code"].Value.Trim();
+            string message = match.Groups["message"].Value.Trim();
+            string filePath = match.Groups["file"].Value.Trim();
+            int lineNum = int.TryParse(match.Groups["line"].Value, CultureInfo.InvariantCulture, out int l) ? l : 0;
+
+            string fileKey = string.IsNullOrEmpty(filePath) ? string.Empty : Path.GetFileName(filePath);
+            string dedupKey = $"{severity}|{code}|{fileKey}|{lineNum}|{message}";
+            if (!seenKeys.Add(dedupKey))
+            {
+                continue;
+            }
+
             diagnostics.Add(new BuildDiagnostic(
-                Code: match.Groups["code"].Value.Trim(),
-                Message: match.Groups["message"].Value.Trim(),
-                FilePath: match.Groups["file"].Value.Trim(),
-                LineNumber: int.TryParse(match.Groups["line"].Value, CultureInfo.InvariantCulture, out int l) ? l : 0,
+                Code: code,
+                Message: message,
+                FilePath: filePath,
+                LineNumber: lineNum,
                 Severity: severity));
         }
 
-        return diagnostics.Distinct().ToList();
+        return diagnostics;
     }
 
     public static IReadOnlyList<string> ExtractMissingAssemblyNames(IReadOnlyList<BuildDiagnostic> diagnostics)
@@ -64,20 +109,52 @@ internal static partial class MsBuildDiagnosticParser
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var result = new List<string>();
 
+        void TryAdd(string candidate)
+        {
+            string trimmed = candidate.Trim();
+            if (!string.IsNullOrEmpty(trimmed) && seen.Add(trimmed))
+            {
+                result.Add(trimmed);
+            }
+        }
+
         foreach (var diag in diagnostics)
         {
-            if (diag == null || !string.Equals(diag.Code, "CS0012", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(diag.Message))
+            if (diag == null || string.IsNullOrWhiteSpace(diag.Message))
             {
                 continue;
             }
 
-            var match = AssemblyDisplayNameRegex().Match(diag.Message);
-            if (match.Success)
+            if (string.Equals(diag.Code, "CS0012", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(diag.Code, "CS1069", StringComparison.OrdinalIgnoreCase))
             {
-                string asmName = match.Groups[1].Value.Trim();
-                if (!string.IsNullOrEmpty(asmName) && seen.Add(asmName))
+                var match = AssemblyDisplayNameRegex().Match(diag.Message);
+                if (match.Success)
                 {
-                    result.Add(asmName);
+                    TryAdd(match.Groups[1].Value);
+                    continue;
+                }
+
+                var fwdMatch = ForwardedAssemblyNameRegex().Match(diag.Message);
+                if (fwdMatch.Success)
+                {
+                    TryAdd(fwdMatch.Groups[1].Value);
+                    continue;
+                }
+            }
+
+            if (string.Equals(diag.Code, "CS0234", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(diag.Code, "CS0246", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(diag.Code, "CS0103", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(diag.Code, "CS1069", StringComparison.OrdinalIgnoreCase))
+            {
+                foreach (var (token, moduleName) in KnownUnityTypeAndNamespaceHints)
+                {
+                    if (diag.Message.Contains($"'{token}'", StringComparison.Ordinal) ||
+                        diag.Message.Contains($".{token}'", StringComparison.Ordinal))
+                    {
+                        TryAdd(moduleName);
+                    }
                 }
             }
         }
@@ -205,6 +282,72 @@ AppendLog = false
 Enabled = true
 LogLevels = Fatal, Error, Warning, Message, Info
 """;
+
+    public static string UpdateBepInExConsoleSetting(string existingConfig, bool enableConsole)
+    {
+        if (string.IsNullOrWhiteSpace(existingConfig) ||
+            !existingConfig.Contains("[Logging.Console]", StringComparison.OrdinalIgnoreCase))
+        {
+            return RenderBepInExConfig(enableConsole);
+        }
+
+        string normalizedValue = enableConsole ? "true" : "false";
+        var lines = existingConfig.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
+        var updated = new List<string>(lines.Length + 2);
+        string currentSection = string.Empty;
+        bool updatedConsoleEnabled = false;
+
+        for (int i = 0; i < lines.Length; i++)
+        {
+            string rawLine = lines[i];
+            string trimmed = rawLine.Trim();
+
+            if (trimmed.StartsWith('[') && trimmed.EndsWith(']'))
+            {
+                if (string.Equals(currentSection, "[Logging.Console]", StringComparison.OrdinalIgnoreCase) && !updatedConsoleEnabled)
+                {
+                    updated.Add($"Enabled = {normalizedValue}");
+                    updatedConsoleEnabled = true;
+                }
+
+                currentSection = trimmed;
+                updated.Add(rawLine);
+                continue;
+            }
+
+            if (!trimmed.StartsWith('#') && !trimmed.StartsWith(';'))
+            {
+                int eqIdx = trimmed.IndexOf('=');
+                if (eqIdx > 0)
+                {
+                    string key = trimmed[..eqIdx].Trim();
+                    if (string.Equals(currentSection, "[Logging.Console]", StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(key, "Enabled", StringComparison.OrdinalIgnoreCase))
+                    {
+                        updated.Add($"Enabled = {normalizedValue}");
+                        updatedConsoleEnabled = true;
+                        continue;
+                    }
+
+                    if (string.Equals(currentSection, "[Logging.Disk]", StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(key, "Enabled", StringComparison.OrdinalIgnoreCase))
+                    {
+                        updated.Add("Enabled = true");
+                        continue;
+                    }
+                }
+            }
+
+            updated.Add(rawLine);
+        }
+
+        if (string.Equals(currentSection, "[Logging.Console]", StringComparison.OrdinalIgnoreCase) && !updatedConsoleEnabled)
+        {
+            updated.Add($"Enabled = {normalizedValue}");
+        }
+
+        return string.Join(Environment.NewLine, updated);
+    }
 
     public static string RenderCsproj(ModScaffoldSpec spec)
     {
@@ -449,5 +592,15 @@ public static class AssetLoader
         return Sprite.Create(texture, new Rect(0, 0, texture.width, texture.height), new Vector2(0.5f, 0.5f), pixelsPerUnit);
     }
 }
+""";
+
+    public static string RenderCompilerPolyfills() => """
+#if !NET5_0_OR_GREATER
+namespace System.Runtime.CompilerServices;
+
+internal static class IsExternalInit
+{
+}
+#endif
 """;
 }

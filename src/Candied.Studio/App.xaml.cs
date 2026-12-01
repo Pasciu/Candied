@@ -56,6 +56,7 @@ public partial class App : Application
             services.AddSingleton<IWindowLocator, Win32WindowLocator>();
             services.AddSingleton<IWindowEmbedder, Win32WindowEmbedder>();
             services.AddSingleton<ITargetHostController, TargetHostController>();
+            services.AddSingleton<FrameRingBuffer>();
             services.AddSingleton<StudioHttpServer>();
 
             // UI components
@@ -63,6 +64,9 @@ public partial class App : Application
             services.AddSingleton<MainWindow>();
 
             _serviceProvider = services.BuildServiceProvider();
+
+            var ringBuffer = _serviceProvider.GetRequiredService<FrameRingBuffer>();
+            ringBuffer.Start();
 
             var httpServer = _serviceProvider.GetRequiredService<StudioHttpServer>();
             httpServer.Start();

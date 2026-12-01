@@ -16,8 +16,8 @@ public static class WindowLaunchProfileBuilder
         string targetPath,
         string? runnerPath = null,
         string? extraArguments = null,
-        int targetWidth = 1280,
-        int targetHeight = 720)
+        int targetWidth = 1920,
+        int targetHeight = 1080)
     {
         if (string.IsNullOrWhiteSpace(targetPath))
         {

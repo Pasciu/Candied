@@ -159,4 +159,74 @@ public sealed class SqliteIndexIntegrationTests : IDisposable
         Assert.Single(exactKey.Value.Assets);
         Assert.Equal("Icon_Item_07", exactKey.Value.Assets[0].Name);
     }
+
+    [Fact]
+    public async Task SqliteSymbolIndex_ExtractsPropertiesEnumsAndBaseTypesStartingWithI_AutoMigratesLegacySchema_AndReleasesFileLock()
+    {
+        string dbPath = Path.Combine(_tempDir, "legacy_v1.db");
+
+        // 1. Seed a legacy v1 schema lacking 'module_name' on symbols and 'properties_json'/'kind' on type_details
+        await using (var conn = new SqliteConnection($"Data Source={dbPath};Pooling=False"))
+        {
+            await conn.OpenAsync();
+            await using var seedCmd = conn.CreateCommand();
+            seedCmd.CommandText = @"
+                CREATE TABLE symbols (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    full_name TEXT NOT NULL,
+                    kind INTEGER NOT NULL,
+                    namespace TEXT NOT NULL,
+                    signature TEXT NOT NULL,
+                    relative_source_path TEXT NOT NULL
+                );
+                CREATE TABLE type_details (
+                    full_name TEXT PRIMARY KEY,
+                    namespace TEXT NOT NULL,
+                    base_type TEXT,
+                    interfaces_json TEXT NOT NULL,
+                    fields_json TEXT NOT NULL,
+                    methods_json TEXT NOT NULL,
+                    raw_source_code TEXT NOT NULL
+                );";
+            await seedCmd.ExecuteNonQueryAsync();
+        }
+
+        string srcDir = Path.Combine(_tempDir, "PotionCraft.Scripts");
+        Directory.CreateDirectory(srcDir);
+        string code = """
+            using System;
+            namespace PotionCraft.InventorySystem;
+
+            public class InventoryItem {}
+
+            public enum PotionTier { Weak = 1, Strong = 2 }
+
+            public class Potion : InventoryItem, IDisposable
+            {
+                public PotionTier Tier { get; private set; }
+                public void Dispose() {}
+            }
+            """;
+        await File.WriteAllTextAsync(Path.Combine(srcDir, "Potion.cs"), code);
+
+        // 2. Auto-migrates v1 DB and indexes cleanly
+        var idxRes = await _symbolIndex.IndexCSharpSourceTreeAsync(srcDir, "PotionCraft.Scripts", dbPath);
+        Assert.True(idxRes.IsSuccess);
+
+        var potionDetail = await _symbolIndex.GetTypeDetailAsync("PotionCraft.InventorySystem.Potion", dbPath);
+        Assert.True(potionDetail.IsSuccess);
+        Assert.Equal("InventoryItem", potionDetail.Value.BaseType);
+        Assert.Contains("IDisposable", potionDetail.Value.Interfaces);
+        Assert.NotNull(potionDetail.Value.PropertySignatures);
+        Assert.Contains(potionDetail.Value.PropertySignatures!, p => p.Contains("PotionTier Tier"));
+
+        var enumDetail = await _symbolIndex.GetTypeDetailAsync("PotionCraft.InventorySystem.PotionTier", dbPath);
+        Assert.True(enumDetail.IsSuccess);
+        Assert.Equal(SymbolKind.Enum, enumDetail.Value.Kind);
+        Assert.Contains(enumDetail.Value.FieldSignatures, f => f.Contains("Weak = 1"));
+
+        // 3. Pooling=False ensures zero lingering Windows file lock on index.db
+        File.Delete(dbPath);
+        Assert.False(File.Exists(dbPath));
+    }
 }

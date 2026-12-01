@@ -85,13 +85,16 @@ public sealed class McpAndAgentWorkbenchTests : IDisposable
             Assert.Contains("inspect", names);
             Assert.Contains("extract-code", names);
             Assert.Contains("send-input", names);
+            Assert.Contains("capture-clip", names);
+            Assert.Contains("request-human-action", names);
             Assert.Contains("get-controls", names);
             Assert.Contains("set-controls", names);
             Assert.Contains("trigger-action", names);
             Assert.Contains("inspect-scene", names);
 
-            // Dynamic platform tool from IPlatformToolProvider
+            // Dynamic platform tools from IPlatformToolProvider
             Assert.Contains("unity-add-reference", names);
+            Assert.Contains("unity-install-sensor", names);
 
             // Legacy Unity-coupled names must NOT exist
             Assert.DoesNotContain("decompile", names);
@@ -164,6 +167,29 @@ public sealed class McpAndAgentWorkbenchTests : IDisposable
             string savedMarked = clickDoc.RootElement.GetProperty("screenshotPath").GetString()!;
             Assert.True(File.Exists(savedMarked));
         }
+
+        // 5. Capture multi-frame contact-sheet clip
+        string clipJson = await workbench.CaptureClipAsync(mode: "recent_history", durationMs: 2000, frameCount: 4);
+        using (var clipDoc = JsonDocument.Parse(clipJson))
+        {
+            Assert.True(clipDoc.RootElement.GetProperty("success").GetBoolean());
+            string sheetPath = clipDoc.RootElement.GetProperty("contactSheetPath").GetString()!;
+            Assert.True(File.Exists(sheetPath));
+            Assert.Equal(4, clipDoc.RootElement.GetProperty("frameCount").GetInt32());
+        }
+
+        // 6. Request Human Co-Pilot verification action
+        string humanJson = await workbench.RequestHumanActionAsync(
+            title: "Test F8 Overlay",
+            instructions: "Open shop with a customer and press F8.",
+            checklist: ["Verify recipe match badge"]);
+        using (var humanDoc = JsonDocument.Parse(humanJson))
+        {
+            Assert.True(humanDoc.RootElement.GetProperty("success").GetBoolean());
+            Assert.Equal("Completed", humanDoc.RootElement.GetProperty("status").GetString());
+            Assert.Equal("Overlay looks crisp at 60 FPS!", humanDoc.RootElement.GetProperty("userNotes").GetString());
+            Assert.Equal(1, humanDoc.RootElement.GetProperty("screenshotPaths").GetArrayLength());
+        }
     }
 
     private sealed class FakeStudioHostClient : IStudioHostClient
@@ -221,6 +247,39 @@ public sealed class McpAndAgentWorkbenchTests : IDisposable
                 HitPointY = request.Y ?? 0,
                 Message = "[BaseWindow] Dispatched"
             }));
+
+        public Task<Result<HumanTaskResult, VisionError>> RequestHumanActionAsync(HumanTaskRequest request, CancellationToken ct = default) =>
+            Task.FromResult(Result.Ok<HumanTaskResult, VisionError>(new HumanTaskResult(
+                Status: HumanTaskOutcomeStatus.Completed,
+                UserNotes: "Overlay looks crisp at 60 FPS!",
+                CapturedScreenshotsPng: [_nonUniformPng],
+                ActiveVisionTier: VisionTier.BaseWindow,
+                ElapsedMs: 4200)));
+
+        public Task<Result<ClipCaptureResult, VisionError>> CaptureClipAsync(ClipCaptureRequest request, CancellationToken ct = default)
+        {
+            var frames = new List<ClipFrameEntry>
+            {
+                new(_nonUniformPng, -1500, "#1 -1.5S"),
+                new(_nonUniformPng, -1000, "#2 -1.0S"),
+                new(_nonUniformPng, -500, "#3 -0.5S"),
+                new(_nonUniformPng, 0, "#4 0.0S")
+            };
+            byte[] sheet = PurePngContactSheetBuilder.BuildContactSheet(
+                frames.ConvertAll(f => (f.PngBytes, f.Label)),
+                out int w,
+                out int h,
+                maxTileWidth: 120,
+                columns: 2);
+            return Task.FromResult(Result.Ok<ClipCaptureResult, VisionError>(new ClipCaptureResult(
+                sheet,
+                frames,
+                2,
+                w,
+                h,
+                VisionTier.BaseWindow,
+                1500)));
+        }
 
         private StudioStatusInfo BuildStatus() => new(
             StudioPid: Environment.ProcessId,

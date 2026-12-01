@@ -19,16 +19,47 @@ internal static class SceneObjectsInspector
     private static readonly PropertyInfo? SpriteRendererSpriteProperty =
         typeof(SpriteRenderer).GetProperty("sprite", BindingFlags.Public | BindingFlags.Instance);
 
+    private static int _cachedActiveRendererCount;
+    private static float _lastRendererCountTime = -999f;
+
     public static int CountActiveRenderers()
     {
-        var seen = new HashSet<int>();
-        CountRenderersOfType<SpriteRenderer>(seen);
-        CountRenderersOfType<MeshRenderer>(seen);
-        CountRenderersOfType<SkinnedMeshRenderer>(seen);
-        CountRenderersOfType<ParticleSystemRenderer>(seen);
-        CountRenderersOfType<LineRenderer>(seen);
-        CountRenderersOfType<TrailRenderer>(seen);
-        return seen.Count;
+        float now = 0f;
+        try { now = Time.realtimeSinceStartup; } catch { }
+
+        if (now > 0f && (now - _lastRendererCountTime) < 3.0f && _cachedActiveRendererCount > 0)
+        {
+            return _cachedActiveRendererCount;
+        }
+
+        int count = 0;
+        try
+        {
+            var renderers = UnityEngine.Object.FindObjectsOfType<Renderer>();
+            if (renderers != null)
+            {
+                for (int i = 0; i < renderers.Length; i++)
+                {
+                    Renderer? r = renderers[i];
+                    if (r != null && r.enabled && r.gameObject != null && r.gameObject.activeInHierarchy)
+                    {
+                        count++;
+                    }
+                }
+            }
+        }
+        catch
+        {
+            var seen = new HashSet<int>();
+            CountRenderersOfType<SpriteRenderer>(seen);
+            CountRenderersOfType<MeshRenderer>(seen);
+            CountRenderersOfType<SkinnedMeshRenderer>(seen);
+            count = seen.Count;
+        }
+
+        _cachedActiveRendererCount = count;
+        _lastRendererCountTime = now;
+        return count;
     }
 
     public static VisionSceneGraphResponse Inspect(

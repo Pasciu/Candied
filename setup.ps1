@@ -33,11 +33,10 @@ if (-not $SkipTests) {
     Write-Host "`n[2/4] Skipping tests (-SkipTests specified)..." -ForegroundColor DarkGray
 }
 
-# 3. Publish Candied.Agent standalone binary
-Write-Host "`n[3/4] Publishing Candied.Agent to ./publish..." -ForegroundColor Yellow
-# If previous instance is running, try to stop it gracefully
-Get-Process -Name "Candied.Agent" -ErrorAction SilentlyContinue | ForEach-Object {
-    Write-Host "Stopping existing Candied.Agent process (PID: $($_.Id))..." -ForegroundColor DarkYellow
+# 3. Publish Candied.Agent and Candied.Studio standalone binaries
+Write-Host "`n[3/4] Publishing Candied.Agent and Candied.Studio to ./publish..." -ForegroundColor Yellow
+Get-Process -Name "Candied.Agent", "Candied.Studio" -ErrorAction SilentlyContinue | ForEach-Object {
+    Write-Host "Stopping existing $($_.ProcessName) process (PID: $($_.Id))..." -ForegroundColor DarkYellow
     Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
 }
 
@@ -45,6 +44,22 @@ dotnet publish src/Candied.Agent -c Release -o publish
 if ($LASTEXITCODE -ne 0) {
     Write-Error "Failed to publish Candied.Agent."
     exit $LASTEXITCODE
+}
+
+dotnet publish src/Candied.Studio -c Release -o publish
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "Failed to publish Candied.Studio."
+    exit $LASTEXITCODE
+}
+
+foreach ($tfm in @("net35", "net472")) {
+    $srcSensorDir = Join-Path "src\VisionSensors\Candied.VisionSensors.UnityMono\bin\Release" $tfm
+    $dstSensorDir = Join-Path "publish\VisionSensors" $tfm
+    if (Test-Path $srcSensorDir) {
+        New-Item -ItemType Directory -Path $dstSensorDir -Force | Out-Null
+        Copy-Item (Join-Path $srcSensorDir "Candied.VisionSensors.UnityMono.dll") $dstSensorDir -Force -ErrorAction SilentlyContinue
+        Copy-Item (Join-Path $srcSensorDir "Candied.Vision.Protocol.dll") $dstSensorDir -Force -ErrorAction SilentlyContinue
+    }
 }
 
 $publishedExe = (Get-Item .\publish\Candied.Agent.exe).FullName

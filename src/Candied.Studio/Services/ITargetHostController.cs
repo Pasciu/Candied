@@ -14,6 +14,8 @@ public interface ITargetHostController : IDisposable
     string? CurrentRunnerPath { get; }
     string? CurrentTargetName { get; }
     bool IsRunning { get; }
+    bool IsUserResizing { get; set; }
+    bool IsVirtualViewportActive { get; }
     int? ActiveTargetProcessId { get; }
     IntPtr EmbeddedTargetHwnd { get; }
     string EmbeddingMode { get; }
@@ -52,6 +54,7 @@ public interface ITargetHostController : IDisposable
 
     void Resize(int containerPixelWidth, int containerPixelHeight);
     void Resize(int containerPixelWidth, int containerPixelHeight, int targetWidth, int targetHeight);
+    void SetInternalResolution(int virtualWidth, int virtualHeight);
 
     byte[] CaptureExternalScreenshot();
 

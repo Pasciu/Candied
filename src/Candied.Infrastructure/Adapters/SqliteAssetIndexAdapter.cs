@@ -48,7 +48,7 @@ internal sealed class SqliteAssetIndexAdapter : IAssetIndex
             Directory.CreateDirectory(dir);
         }
 
-        return $"Data Source={dbPath}";
+        return $"Data Source={dbPath};Pooling=False";
     }
 
     private static async Task InitializeSchemaAsync(SqliteConnection conn, CancellationToken ct)

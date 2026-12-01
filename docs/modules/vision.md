@@ -36,15 +36,18 @@ Provides the engine-agnostic localhost HTTP/JSON contract (`127.0.0.1:{CANDIED_P
 * **2-Tier Vision Model (`VisionTier`):**
   * `VisionTier.BaseWindow` (**Tier 1**): Works immediately on *any* Win32 window or emulator without an in-game sensor.
   * `VisionTier.SensorBridge` (**Tier 2**): Automatically activated when an in-game or emulator HTTP Vision sensor responds on `CANDIED_PORT`.
-* **Window Hosting & Emulator Launch (`WindowLaunchProfileBuilder`):**
-  * Builds `WindowLaunchSpec` for both standalone PC targets (`TargetPath`) and emulated games (`RunnerPath` + ROM `TargetPath`).
-  * Applies smart windowed arguments for known engines/emulators (Unity `-screen-fullscreen 0 -popupwindow`, Godot `--windowed --resolution`, PCSX2 `-nofullscreen --`, Dolphin `-b -e`, RetroArch).
+* **Window Hosting & Emulator Launch (`WindowLaunchProfileBuilder` & `ViewportCalculator`):**
+  * Builds `WindowLaunchSpec` for both standalone PC targets (`TargetPath`) and emulated games (`RunnerPath` + ROM `TargetPath`), defaulting target resolution to `1920 × 1080`.
+  * Applies smart windowed arguments for known engines/emulators (e.g., Unity `-parentHWND <hwnd> -popupwindow -screen-fullscreen 0 -screen-width 1920 -screen-height 1080`).
+  * `ViewportCalculator.CalculateStageViewport` computes device-pixel-snapped letterbox/pillarbox or stretch dimensions matching the active internal aspect ratio (`16:9`, `4:3`, etc.).
 * **Hybrid Control Mapping (`GameControlProfile` / `controls.json`):**
   * Persisted per target in `.candied/games/<Target>/controls.json` via `JsonGameControlProfileStoreAdapter` (`IGameControlProfileStore`).
   * `ControlActionResolver` resolves semantic actions (e.g., `"Confirm"`, `"Cancel"`, `"Jump"`, `"Inventory"`) into concrete `VisionInputRequest` payloads across `Mouse`, `Keyboard`, or `Gamepad`.
   * `VirtualKeyMapper` translates canonical key names (`Enter`, `Escape`, `Space`, `WASD`, arrows, `F1..F12`) and standard gamepad buttons (`South`, `East`, `West`, `North`, `DPad*`, `Start`, `Select`, shoulders/triggers) into Win32 Virtual-Key codes for Tier 1 dispatch.
-* **Pure Frame Analysis (`PurePngDecoder`):**
-  * Dependency-free PNG chunk decoder/encoder providing uniformity detection (`IsUniformColor`) and post-click visual crosshair annotation (`DrawClickMarker`).
+* **Pure Frame & Clip Analysis (`PurePngDecoder` & `PurePngContactSheetBuilder`):**
+  * Dependency-free PNG chunk decoder/encoder providing uniformity detection (`IsUniformColor`), post-click visual crosshair annotation (`DrawClickMarker`), and multi-frame timestamped contact-sheet stitching (`BuildContactSheet`) with 5x7 bitmap HUD labels.
+* **Co-Pilot & Temporal Clip Contracts (`HumanTaskRequest` / `HumanTaskResult`, `ClipCaptureRequest` / `ClipCaptureResult`):**
+  * Agnostic host models on `IStudioHostClient` enabling collaborative human-in-the-loop playtesting (`RequestHumanActionAsync`) and rolling/live clip capture (`CaptureClipAsync`).
 * **Single-Port Adapters (`Candied.Vision.Adapters`):**
   * `HttpVisionSensorClientAdapter` (`IVisionSensorClient`)
   * `HttpStudioHostClientAdapter` (`IStudioHostClient`)

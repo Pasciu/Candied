@@ -154,9 +154,13 @@ public sealed class ControlProfileAndLaunchBuilderTests : IDisposable
         var unitySpec = WindowLaunchProfileBuilder.Build(unityDir);
         Assert.True(unitySpec.IsSuccess);
         Assert.Equal("MyUnityGame", unitySpec.Value.TargetName);
+        Assert.Equal(1920, unitySpec.Value.TargetWidth);
+        Assert.Equal(1080, unitySpec.Value.TargetHeight);
         Assert.True(unitySpec.Value.SupportsParentHwndFlag);
         Assert.Equal("UnityWndClass", unitySpec.Value.WindowClassHint);
-        Assert.Contains("-parentHWND 12345", WindowLaunchProfileBuilder.BuildEffectiveArguments(unitySpec.Value, new IntPtr(12345), 1280, 720));
+        string effectiveArgs = WindowLaunchProfileBuilder.BuildEffectiveArguments(unitySpec.Value, new IntPtr(12345), 1920, 1080);
+        Assert.Contains("-parentHWND 12345", effectiveArgs);
+        Assert.Contains("-screen-width 1920 -screen-height 1080", effectiveArgs);
     }
 
     [Fact]

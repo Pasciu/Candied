@@ -55,6 +55,18 @@ public static class VisionConfigPaths
         return Path.Combine(GetCandiedAppDataDirectory(), "controls", sanitized, "controls.json");
     }
 
+    public static string ResolveScreenshotsDirectory(string targetName)
+    {
+        string sanitized = SanitizeSegment(targetName);
+        string? workspaceRoot = TryFindWorkspaceRoot();
+        if (!string.IsNullOrEmpty(workspaceRoot))
+        {
+            return Path.Combine(workspaceRoot, ".candied", "games", sanitized, "screenshots");
+        }
+
+        return Path.Combine(GetCandiedAppDataDirectory(), "screenshots", sanitized);
+    }
+
     public static string SanitizeSegment(string? name)
     {
         if (string.IsNullOrWhiteSpace(name))

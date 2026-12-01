@@ -6,15 +6,27 @@ namespace Candied.Studio.Native;
 internal static class Win32Native
 {
     public const int GWL_STYLE = -16;
+    public const int GWL_EXSTYLE = -20;
+
     public const int WS_VISIBLE = 0x10000000;
     public const int WS_CHILD = 0x40000000;
     public const int WS_CLIPCHILDREN = 0x02000000;
     public const int WS_CLIPSIBLINGS = 0x04000000;
     public const int WS_POPUP = unchecked((int)0x80000000);
     public const int WS_CAPTION = 0x00C00000;
+    public const int WS_BORDER = 0x00800000;
+    public const int WS_DLGFRAME = 0x00400000;
+    public const int WS_SYSMENU = 0x00080000;
     public const int WS_THICKFRAME = 0x00040000;
     public const int WS_MINIMIZEBOX = 0x00020000;
     public const int WS_MAXIMIZEBOX = 0x00010000;
+
+    public const int WS_EX_DLGMODALFRAME = 0x00000001;
+    public const int WS_EX_TOOLWINDOW = 0x00000080;
+    public const int WS_EX_WINDOWEDGE = 0x00000100;
+    public const int WS_EX_CLIENTEDGE = 0x00000200;
+    public const int WS_EX_STATICEDGE = 0x00020000;
+    public const int WS_EX_APPWINDOW = 0x00040000;
 
     public const int SW_HIDE = 0;
     public const int SW_SHOWNORMAL = 1;
@@ -28,20 +40,51 @@ internal static class Win32Native
     public const int SW_RESTORE = 9;
 
     public const int WM_SIZE = 0x0005;
+    public const uint WM_ACTIVATE = 0x0006;
+    public const uint WM_SETFOCUS = 0x0007;
+    public const int WM_PAINT = 0x000F;
     public const int WM_ERASEBKGND = 0x0014;
+    public const int WM_MOUSEACTIVATE = 0x0021;
     public const uint WM_KEYDOWN = 0x0100;
     public const uint WM_KEYUP = 0x0101;
     public const uint WM_MOUSEMOVE = 0x0200;
+    public const uint WM_LBUTTONDOWN = 0x0201;
+    public const uint WM_LBUTTONUP = 0x0202;
+    public const uint WM_RBUTTONDOWN = 0x0204;
+    public const uint WM_RBUTTONUP = 0x0205;
+    public const uint WM_MBUTTONDOWN = 0x0207;
+    public const uint WM_MBUTTONUP = 0x0208;
+    public const int WM_ENTERSIZEMOVE = 0x0231;
+    public const int WM_EXITSIZEMOVE = 0x0232;
+    public const uint WM_APP = 0x8000;
+    public const uint WM_CANDIED_SYNTH_MOUSE = WM_APP + 0x3C1;
+
+    public const int WA_ACTIVE = 1;
+    public const int MA_ACTIVATE = 1;
+    public const int MK_LBUTTON = 0x0001;
+    public const int MK_RBUTTON = 0x0002;
+    public const int MK_MBUTTON = 0x0010;
     public const int BLACK_BRUSH = 4;
+    public const int IDC_ARROW = 32512;
+
+    public const int DWMWA_USE_IMMERSIVE_DARK_MODE_LEGACY = 19;
+    public const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
+    public const int DWMWA_BORDER_COLOR = 34;
+    public const int DWMWA_CAPTION_COLOR = 35;
 
     public static readonly IntPtr HWND_TOP = IntPtr.Zero;
 
     public const uint SWP_NOSIZE = 0x0001;
     public const uint SWP_NOMOVE = 0x0002;
     public const uint SWP_NOZORDER = 0x0004;
+    public const uint SWP_NOREDRAW = 0x0008;
     public const uint SWP_NOACTIVATE = 0x0010;
     public const uint SWP_FRAMECHANGED = 0x0020;
     public const uint SWP_SHOWWINDOW = 0x0040;
+    public const uint SWP_NOCOPYBITS = 0x0100;
+    public const uint SWP_NOOWNERZORDER = 0x0200;
+    public const uint SWP_NOSENDCHANGING = 0x0400;
+    public const uint SWP_ASYNCWINDOWPOS = 0x4000;
 
     public const int JobObjectExtendedLimitInformation = 9;
     public const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000;
@@ -50,13 +93,40 @@ internal static class Win32Native
     public const uint PW_CLIENTONLY = 1;
     public const uint PW_RENDERFULLCONTENT = 2;
 
-    public const uint INPUT_MOUSE = 0;
-    public const uint MOUSEEVENTF_MOVE = 0x0001;
-    public const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
-    public const uint MOUSEEVENTF_LEFTUP = 0x0004;
-    public const uint MOUSEEVENTF_RIGHTDOWN = 0x0008;
-    public const uint MOUSEEVENTF_RIGHTUP = 0x0010;
-    public const uint MOUSEEVENTF_ABSOLUTE = 0x8000;
+    public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+    public delegate IntPtr WndProcDelegate(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct WNDCLASSEX
+    {
+        public uint cbSize;
+        public uint style;
+        public IntPtr lpfnWndProc;
+        public int cbClsExtra;
+        public int cbWndExtra;
+        public IntPtr hInstance;
+        public IntPtr hIcon;
+        public IntPtr hCursor;
+        public IntPtr hbrBackground;
+        public string? lpszMenuName;
+        public string lpszClassName;
+        public IntPtr hIconSm;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct PAINTSTRUCT
+    {
+        public IntPtr hdc;
+        [MarshalAs(UnmanagedType.Bool)]
+        public bool fErase;
+        public RECT rcPaint;
+        [MarshalAs(UnmanagedType.Bool)]
+        public bool fRestore;
+        [MarshalAs(UnmanagedType.Bool)]
+        public bool fIncUpdate;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 32)]
+        public byte[] rgbReserved;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     public struct IO_COUNTERS
@@ -137,25 +207,27 @@ internal static class Win32Native
         public POINT pt;
     }
 
-    [StructLayout(LayoutKind.Sequential)]
-    public struct INPUT
-    {
-        public uint type;
-        public MOUSEINPUT mi;
-    }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern ushort RegisterClassEx([In] ref WNDCLASSEX lpwcx);
 
-    [StructLayout(LayoutKind.Sequential)]
-    public struct MOUSEINPUT
-    {
-        public int dx;
-        public int dy;
-        public uint mouseData;
-        public uint dwFlags;
-        public uint time;
-        public IntPtr dwExtraInfo;
-    }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern IntPtr DefWindowProc(IntPtr hWnd, uint uMsg, IntPtr wParam, IntPtr lParam);
 
-    public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern IntPtr GetModuleHandle(string? lpModuleName);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern IntPtr LoadCursor(IntPtr hInstance, int lpCursorName);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr BeginPaint(IntPtr hWnd, out PAINTSTRUCT lpPaint);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool EndPaint(IntPtr hWnd, [In] ref PAINTSTRUCT lpPaint);
+
+    [DllImport("dwmapi.dll")]
+    public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -274,6 +346,10 @@ internal static class Win32Native
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool IsWindowVisible(IntPtr hWnd);
 
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool IsWindow(IntPtr hWnd);
+
     [DllImport("kernel32.dll", SetLastError = true)]
     public static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
 
@@ -285,16 +361,8 @@ internal static class Win32Native
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool Process32Next(IntPtr hSnapshot, ref PROCESSENTRY32 lppe);
 
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    public static extern bool PeekMessage(out MSG lpMsg, IntPtr hWnd, uint wMsgFilterMin, uint wMsgFilterMax, uint wRemoveMsg);
-
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    public static extern bool TranslateMessage(ref MSG lpMsg);
-
-    [DllImport("user32.dll")]
-    public static extern IntPtr DispatchMessage(ref MSG lpMsg);
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern IntPtr SendMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
 
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -317,9 +385,6 @@ internal static class Win32Native
 
     [DllImport("user32.dll")]
     public static extern IntPtr GetParent(IntPtr hWnd);
-
-    [DllImport("user32.dll")]
-    public static extern IntPtr GetAncestor(IntPtr hwnd, uint gaFlags);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -358,9 +423,6 @@ internal static class Win32Native
     [DllImport("user32.dll")]
     public static extern int FillRect(IntPtr hDC, [In] ref RECT lprc, IntPtr hbr);
 
-    [DllImport("user32.dll", SetLastError = true)]
-    public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
-
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool SetForegroundWindow(IntPtr hWnd);
@@ -368,26 +430,33 @@ internal static class Win32Native
     [DllImport("user32.dll")]
     public static extern IntPtr SetFocus(IntPtr hWnd);
 
-    [DllImport("user32.dll")]
-    public static extern int GetSystemMetrics(int nIndex);
+    public static void ApplyDarkWindowChrome(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero)
+        {
+            return;
+        }
 
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    public static extern bool SetCursorPos(int x, int y);
+        try
+        {
+            int useDark = 1;
+            int hr = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref useDark, sizeof(int));
+            if (hr != 0)
+            {
+                _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE_LEGACY, ref useDark, sizeof(int));
+            }
 
-    [DllImport("user32.dll")]
-    public static extern IntPtr GetForegroundWindow();
+            // COLORREF is 0x00BBGGRR: #0E0E11 -> 0x00110E0E, #222228 -> 0x00282222
+            int captionColor = 0x00110E0E;
+            _ = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, ref captionColor, sizeof(int));
 
-    [DllImport("kernel32.dll")]
-    public static extern uint GetCurrentThreadId();
-
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, [MarshalAs(UnmanagedType.Bool)] bool fAttach);
-
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    public static extern bool BringWindowToTop(IntPtr hWnd);
+            int borderColor = 0x00282222;
+            _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, ref borderColor, sizeof(int));
+        }
+        catch
+        {
+        }
+    }
 
     public static byte[] CaptureWindowPng(IntPtr hwnd)
     {
@@ -459,6 +528,17 @@ internal static class Win32Native
         }
     }
 
+    public static void EnsureWindowActiveWithoutStealingCursor(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero)
+        {
+            return;
+        }
+
+        _ = SendMessage(hwnd, WM_ACTIVATE, new IntPtr(WA_ACTIVE), IntPtr.Zero);
+        _ = SendMessage(hwnd, WM_SETFOCUS, IntPtr.Zero, IntPtr.Zero);
+    }
+
     public static void SendMouseMove(IntPtr hwnd, int clientX, int clientY)
     {
         if (hwnd == IntPtr.Zero)
@@ -470,104 +550,101 @@ internal static class Win32Native
         _ = PostMessage(hwnd, WM_MOUSEMOVE, IntPtr.Zero, new IntPtr(lParam));
     }
 
-    public static void SendMouseClick(IntPtr hwnd, int clientX, int clientY, int button = 0)
+    public static void SendMouseButtonState(IntPtr hwnd, int clientX, int clientY, int button, bool isDown)
     {
         if (hwnd == IntPtr.Zero)
         {
             return;
         }
 
-        POINT pt = new POINT { X = clientX, Y = clientY };
-        ClientToScreen(hwnd, ref pt);
+        EnsureWindowActiveWithoutStealingCursor(hwnd);
+        IntPtr lParam = new IntPtr(((clientY & 0xFFFF) << 16) | (clientX & 0xFFFF));
+        _ = PostMessage(hwnd, WM_MOUSEMOVE, IntPtr.Zero, lParam);
 
-        int screenWidth = GetSystemMetrics(0);
-        int screenHeight = GetSystemMetrics(1);
+        uint msg = button switch
+        {
+            1 => isDown ? WM_RBUTTONDOWN : WM_RBUTTONUP,
+            2 => isDown ? WM_MBUTTONDOWN : WM_MBUTTONUP,
+            _ => isDown ? WM_LBUTTONDOWN : WM_LBUTTONUP
+        };
 
-        if (screenWidth <= 1 || screenHeight <= 1)
+        IntPtr wParam = !isDown
+            ? IntPtr.Zero
+            : button switch
+            {
+                1 => new IntPtr(MK_RBUTTON),
+                2 => new IntPtr(MK_MBUTTON),
+                _ => new IntPtr(MK_LBUTTON)
+            };
+
+        _ = PostMessage(hwnd, msg, wParam, lParam);
+    }
+
+    public static void SendMouseClick(IntPtr hwnd, int clientX, int clientY, int button = 0, int holdMs = 50)
+    {
+        if (hwnd == IntPtr.Zero)
         {
             return;
         }
 
-        int absX = (pt.X * 65535) / (screenWidth - 1);
-        int absY = (pt.Y * 65535) / (screenHeight - 1);
+        SendMouseButtonState(hwnd, clientX, clientY, button, isDown: true);
+        System.Threading.Thread.Sleep(Math.Clamp(holdMs, 16, 500));
+        SendMouseButtonState(hwnd, clientX, clientY, button, isDown: false);
+    }
 
-        IntPtr rootHwnd = GetAncestor(hwnd, 2);
-        if (rootHwnd == IntPtr.Zero)
+    public static void SendSyntheticVirtualMouseMove(IntPtr hwnd, int virtualX, int virtualY)
+    {
+        if (hwnd == IntPtr.Zero)
         {
-            rootHwnd = hwnd;
+            return;
         }
 
-        IntPtr foreHwnd = GetForegroundWindow();
-        uint foreThread = foreHwnd != IntPtr.Zero ? GetWindowThreadProcessId(foreHwnd, out _) : 0;
-        uint curThread = GetCurrentThreadId();
+        int lParam = ((virtualY & 0xFFFF) << 16) | (virtualX & 0xFFFF);
+        int wParam = (int)WM_MOUSEMOVE & 0xFFFF;
+        _ = PostMessage(hwnd, WM_CANDIED_SYNTH_MOUSE, new IntPtr(wParam), new IntPtr(lParam));
+    }
 
-        if (foreThread != 0 && foreThread != curThread)
+    public static void SendSyntheticVirtualMouseButtonState(IntPtr hwnd, int virtualX, int virtualY, int button, bool isDown)
+    {
+        if (hwnd == IntPtr.Zero)
         {
-            AttachThreadInput(curThread, foreThread, true);
+            return;
         }
 
-        BringWindowToTop(rootHwnd);
-        SetForegroundWindow(rootHwnd);
-        SetFocus(hwnd);
+        EnsureWindowActiveWithoutStealingCursor(hwnd);
+        IntPtr lParam = new IntPtr(((virtualY & 0xFFFF) << 16) | (virtualX & 0xFFFF));
+        _ = PostMessage(hwnd, WM_CANDIED_SYNTH_MOUSE, new IntPtr((int)WM_MOUSEMOVE & 0xFFFF), lParam);
 
-        if (foreThread != 0 && foreThread != curThread)
+        uint msg = button switch
         {
-            AttachThreadInput(curThread, foreThread, false);
+            1 => isDown ? WM_RBUTTONDOWN : WM_RBUTTONUP,
+            2 => isDown ? WM_MBUTTONDOWN : WM_MBUTTONUP,
+            _ => isDown ? WM_LBUTTONDOWN : WM_LBUTTONUP
+        };
+
+        int mkFlags = !isDown
+            ? 0
+            : button switch
+            {
+                1 => MK_RBUTTON,
+                2 => MK_MBUTTON,
+                _ => MK_LBUTTON
+            };
+
+        IntPtr wParam = new IntPtr(((mkFlags & 0xFFFF) << 16) | ((int)msg & 0xFFFF));
+        _ = PostMessage(hwnd, WM_CANDIED_SYNTH_MOUSE, wParam, lParam);
+    }
+
+    public static void SendSyntheticVirtualMouseClick(IntPtr hwnd, int virtualX, int virtualY, int button = 0, int holdMs = 50)
+    {
+        if (hwnd == IntPtr.Zero)
+        {
+            return;
         }
 
-        SetCursorPos(pt.X, pt.Y);
-        System.Threading.Thread.Sleep(40);
-
-        uint downFlag = button == 1 ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_LEFTDOWN;
-        uint upFlag = button == 1 ? MOUSEEVENTF_RIGHTUP : MOUSEEVENTF_LEFTUP;
-
-        INPUT[] moveInput =
-        [
-            new INPUT
-            {
-                type = INPUT_MOUSE,
-                mi = new MOUSEINPUT
-                {
-                    dx = absX,
-                    dy = absY,
-                    dwFlags = MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_MOVE
-                }
-            }
-        ];
-        _ = SendInput(1, moveInput, Marshal.SizeOf<INPUT>());
-        System.Threading.Thread.Sleep(40);
-
-        INPUT[] downInput =
-        [
-            new INPUT
-            {
-                type = INPUT_MOUSE,
-                mi = new MOUSEINPUT
-                {
-                    dx = absX,
-                    dy = absY,
-                    dwFlags = MOUSEEVENTF_ABSOLUTE | downFlag
-                }
-            }
-        ];
-        _ = SendInput(1, downInput, Marshal.SizeOf<INPUT>());
-        System.Threading.Thread.Sleep(90);
-
-        INPUT[] upInput =
-        [
-            new INPUT
-            {
-                type = INPUT_MOUSE,
-                mi = new MOUSEINPUT
-                {
-                    dx = absX,
-                    dy = absY,
-                    dwFlags = MOUSEEVENTF_ABSOLUTE | upFlag
-                }
-            }
-        ];
-        _ = SendInput(1, upInput, Marshal.SizeOf<INPUT>());
-        System.Threading.Thread.Sleep(40);
+        SendSyntheticVirtualMouseButtonState(hwnd, virtualX, virtualY, button, isDown: true);
+        System.Threading.Thread.Sleep(Math.Clamp(holdMs, 16, 500));
+        SendSyntheticVirtualMouseButtonState(hwnd, virtualX, virtualY, button, isDown: false);
     }
 
     public static bool SendKeyState(IntPtr hwnd, int virtualKeyCode, bool isDown)

@@ -16,6 +16,7 @@ internal static class McpToolDefinitions
     private static readonly string[] ReqActions = ["actions"];
     private static readonly string[] ReqActionAndChannel = ["actionName", "channel"];
     private static readonly string[] ReqActionName = ["actionName"];
+    private static readonly string[] ReqInstructions = ["instructions"];
 
     private static readonly string[] SymbolKindEnum = ["all", "types", "members", "class", "struct", "interface", "enum", "method", "field", "property", "event"];
     private static readonly string[] BuildConfigEnum = ["Debug", "Release"];
@@ -24,6 +25,7 @@ internal static class McpToolDefinitions
     private static readonly string[] InputActionWireEnum = ["click", "move", "down", "up", "press", "stick", "isolate", "release_isolation"];
     private static readonly string[] StickEnum = ["left", "right"];
     private static readonly string[] ControlChannelEnum = ["Mouse", "Keyboard", "Gamepad"];
+    private static readonly string[] ClipModeEnum = ["recent_history", "live_burst"];
 
     private static readonly object[] CoreTools =
     [
@@ -37,7 +39,8 @@ internal static class McpToolDefinitions
                 properties = new
                 {
                     targetPath = new { type = "string", description = "Path to the target game directory, PC executable, or ROM/ISO file." },
-                    runnerPath = new { type = "string", description = "Optional path to an emulator or script runner executable (e.g. pcsx2-qt.exe, dolphin.exe)." }
+                    runnerPath = new { type = "string", description = "Optional path to an emulator or script runner executable (e.g. pcsx2-qt.exe, dolphin.exe)." },
+                    includeAuxiliaryModules = new { type = "boolean", description = "Include third-party/engine runtime libraries in 'modules'. Defaults to false to keep payloads compact." }
                 },
                 required = ReqTargetPath
             }
@@ -54,7 +57,7 @@ internal static class McpToolDefinitions
                     targetPath = new { type = "string", description = "Optional target path. Uses active session if omitted." },
                     runnerPath = new { type = "string", description = "Optional runner/emulator executable path." },
                     forceReinstall = new { type = "boolean", description = "Force re-provisioning even if already installed." },
-                    enableConsoleLogging = new { type = "boolean", description = "Configure runtime disk/console logging. Defaults to true." }
+                    enableConsoleLogging = new { type = "boolean", description = "Enable external OS console window in addition to runtime log file streaming. Defaults to false." }
                 }
             }
         },
@@ -345,6 +348,45 @@ internal static class McpToolDefinitions
                     port = new { type = "integer", description = "Optional explicit sensor port." },
                     token = new { type = "string", description = "Optional explicit sensor token." }
                 }
+            }
+        },
+        new
+        {
+            name = "capture-clip",
+            description = "[Live Vision - Temporal Clip] Captures a multi-frame timestamped visual contact-sheet PNG either instantly from Candied Studio's rolling background ring-buffer ('recent_history', zero FPS impact) or over a live interval ('live_burst') to inspect animations, transitions, and transient UI.",
+            inputSchema = new
+            {
+                type = "object",
+                properties = new
+                {
+                    mode = new { type = "string", @enum = ClipModeEnum, description = "Capture mode: 'recent_history' (instant replay of last N ms) or 'live_burst' (records over next N ms). Defaults to 'recent_history'." },
+                    durationMs = new { type = "integer", description = "Time window in milliseconds (400-10000). Defaults to 3000." },
+                    frameCount = new { type = "integer", description = "Number of frames in the contact-sheet (2-9). Defaults to 6." },
+                    saveIndividualFrames = new { type = "boolean", description = "Also save individual full-resolution PNG frames alongside the contact-sheet. Defaults to false." }
+                }
+            }
+        },
+        new
+        {
+            name = "request-human-action",
+            description = "[Human-in-the-Loop] Opens a non-intrusive verification card inside Candied Studio's right-hand 'Sessione' panel (never overlaid on gameplay) so the user can test at full 60 FPS, type feedback/notes, attach screenshots, and confirm or report an issue.",
+            inputSchema = new
+            {
+                type = "object",
+                properties = new
+                {
+                    title = new { type = "string", description = "Short verification headline shown in Studio's Sessione panel." },
+                    instructions = new { type = "string", description = "Concise instructions telling the user what to check." },
+                    checklist = new
+                    {
+                        type = "array",
+                        items = new { type = "string" },
+                        description = "Optional verification checklist items displayed in the Sessione panel."
+                    },
+                    timeoutSeconds = new { type = "integer", description = "Maximum seconds to wait for the human response (10-1800). Defaults to 300." },
+                    autoCaptureOnComplete = new { type = "boolean", description = "Automatically capture a final screenshot when the user submits. Defaults to true." }
+                },
+                required = ReqInstructions
             }
         },
         new

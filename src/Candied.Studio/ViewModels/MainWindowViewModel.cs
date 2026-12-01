@@ -26,27 +26,35 @@ namespace Candied.Studio.ViewModels;
 
 public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
 {
+    private static readonly HashSet<string> RomExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".iso", ".chd", ".bin", ".cue", ".gba", ".gbc", ".gb", ".nds", ".3ds", ".sfc", ".smc", ".nes", ".z64", ".n64", ".cso", ".rvz", ".wbfs"
+    };
+
     private readonly ITargetHostController _controller;
     private readonly IVisionSensorClient _sensorClient;
     private readonly IGameControlProfileStore? _controlStore;
     private readonly IRecentTargetsStore? _recentTargetsStore;
+    private readonly FrameRingBuffer? _ringBuffer;
 
     private string _selectedTargetPath = string.Empty;
     private string _selectedRunnerPath = string.Empty;
-    private string _targetName = "Nessun target selezionato";
-    private string _statusText = "Seleziona un target recente, sfoglia un eseguibile/ROM o avvia via Candied.Agent.";
-    private string _embeddingMode = "Nessuno";
+    private string _targetName = "Nessuna applicazione";
+    private string _statusText = "Pronto";
+    private string _embeddingMode = "Inattivo";
     private bool _isRunning;
     private bool _isBusy;
-    private bool _isSidebarVisible = true;
+    private bool _isSidebarVisible;
+    private int _selectedSidebarTabIndex;
 
     private RecentTargetEntry? _selectedRecentTarget;
+    private InternalResolutionOption _selectedInternalResolution = InternalResolutionOption.DefaultResolutions[0];
     private ViewportPresetOption _selectedViewportPreset = ViewportPresetOption.DefaultPresets[0];
-    private string _viewportResolutionBadge = "1280×720 • 16:9 (1080p Aspect)";
-    private string _activeSceneBadge = "Scena: -";
+    private string _viewportResolutionBadge = "1920 × 1080";
+    private string _activeSceneBadge = string.Empty;
 
-    private string _visionStatusText = "Inattivo (Avvia un gioco o emulatore)";
-    private string _visionCapabilitiesText = "Tier 1 BaseWindow (Win32) + Tier 2 SensorBridge automatico.";
+    private string _visionStatusText = "Inattivo";
+    private string _visionCapabilitiesText = string.Empty;
     private bool _isSensorConnected;
     private bool _isVirtualMouseIsolated;
     private List<string> _activeCapabilities = new();
@@ -54,36 +62,53 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     private bool _hasScreenshot;
     private ImageSource? _screenshotImage;
     private bool _isUniformImage;
-    private string _uiInspectionSummary = "Nessuna ispezione UI eseguita.";
-    private string _hoverCoordinatesText = "Passa il mouse sullo screenshot per leggere le coordinate (Frame & 1080p)";
-    private bool _sendClickOnImageTap = true;
-    private string _uiSearchFilter = string.Empty;
+    private string _lastCaptureCaption = "Nessun frame acquisito";
     private byte[]? _lastScreenshotBytes;
-    private int _lastScreenshotPixelWidth = 1280;
-    private int _lastScreenshotPixelHeight = 720;
+    private int _lastScreenshotPixelWidth = 1920;
+    private int _lastScreenshotPixelHeight = 1080;
     private IReadOnlyList<VisionUiElementDto> _lastUiElements = Array.Empty<VisionUiElementDto>();
 
     private string _sceneFilterText = string.Empty;
-    private string _sceneSummaryText = "Premi 'Ispeziona Scena' quando un sensore Tier 2 è connesso.";
+    private string _sceneSummaryText = "Avvia un'applicazione con sensore per ispezionare la scena.";
 
     private GameControlProfile? _activeControlProfile;
-    private string _controlsSummaryText = "Azioni semantiche standard pronte (Confirm, Cancel, Pause, D-Pad).";
-    private string _customKeyInput = "Enter";
+    private string _controlsSummaryText = "Nessun profilo caricato";
+    private string _newControlActionName = string.Empty;
+    private ControlChannelOption _selectedNewControlChannel = ControlChannelOption.DefaultChannels[0];
+    private string _newControlBindingValue = string.Empty;
+    private DateTime _lastControlProfileWriteUtc = DateTime.MinValue;
 
     private readonly List<StudioLogEntry> _allStructuredLogs = new();
     private string _logSearchText = string.Empty;
     private bool _onlyWarningsAndErrors;
 
     private CancellationTokenSource? _visionMonitorCts;
+    private CancellationTokenSource? _sensorResizeDebounceCts;
     private int _targetInternalWidth = TargetHostController.DefaultTargetWidth;
     private int _targetInternalHeight = TargetHostController.DefaultTargetHeight;
+    private int _lastSyncedSensorWidth;
+    private int _lastSyncedSensorHeight;
+
+    private bool _isHumanTaskActive;
+    private string _humanTaskTitle = string.Empty;
+    private string _humanTaskInstructions = string.Empty;
+    private string _humanTaskChecklistText = string.Empty;
+    private string _humanTaskNotes = string.Empty;
+    private string _feedbackConfirmationText = string.Empty;
+    private readonly List<byte[]> _humanTaskEvidence = new();
+    private TaskCompletionSource<(HumanTaskOutcomeStatus Status, string? Notes, List<byte[]> Screenshots)>? _humanTaskTcs;
+    private bool _humanTaskAutoCaptureOnComplete = true;
 
     public Func<IntPtr>? GetContainerHwndFunc { get; set; }
     public Func<(int width, int height)>? GetContainerPixelSizeFunc { get; set; }
     public event Action? ViewportPresetChanged;
+    public event Action? SessionStateChanged;
+    public event Action? RequestFocusFeedbackInput;
 
     public ObservableCollection<RecentTargetEntry> RecentTargets { get; } = new();
+    public IReadOnlyList<InternalResolutionOption> InternalResolutions { get; } = InternalResolutionOption.DefaultResolutions;
     public IReadOnlyList<ViewportPresetOption> ViewportPresets { get; } = ViewportPresetOption.DefaultPresets;
+    public IReadOnlyList<ControlChannelOption> ControlChannelOptions { get; } = ControlChannelOption.DefaultChannels;
 
     public ObservableCollection<UiElementItemViewModel> UiElementItems { get; } = new();
     public ObservableCollection<SceneCameraItemViewModel> SceneCameras { get; } = new();
@@ -108,6 +133,31 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             if (value != null && !string.Equals(SelectedTargetPath, value.TargetPath, StringComparison.OrdinalIgnoreCase))
             {
                 _ = SelectTargetAsync(value.TargetPath, value.RunnerPath, value.ExtraArguments);
+            }
+        }
+    }
+
+    public InternalResolutionOption SelectedInternalResolution
+    {
+        get => _selectedInternalResolution;
+        set
+        {
+            if (value == null || ReferenceEquals(_selectedInternalResolution, value))
+            {
+                return;
+            }
+
+            _selectedInternalResolution = value;
+            _targetInternalWidth = value.Width;
+            _targetInternalHeight = value.Height;
+            _controller.SetInternalResolution(value.Width, value.Height);
+            OnPropertyChanged();
+            UpdateViewportBadge(_controller.LastPanelWidth, _controller.LastPanelHeight);
+            ViewportPresetChanged?.Invoke();
+
+            if (IsRunning && IsSensorConnected)
+            {
+                ScheduleDebouncedSensorResize(value.Width, value.Height, delayMs: 40);
             }
         }
     }
@@ -140,12 +190,24 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
 
             _isSidebarVisible = value;
             OnPropertyChanged();
-            OnPropertyChanged(nameof(SidebarToggleButtonText));
             ViewportPresetChanged?.Invoke();
         }
     }
 
-    public string SidebarToggleButtonText => IsSidebarVisible ? "Nascondi Inspector ▸" : "◂ Mostra Inspector";
+    public int SelectedSidebarTabIndex
+    {
+        get => _selectedSidebarTabIndex;
+        set
+        {
+            if (_selectedSidebarTabIndex == value)
+            {
+                return;
+            }
+
+            _selectedSidebarTabIndex = value;
+            OnPropertyChanged();
+        }
+    }
 
     public string ViewportResolutionBadge
     {
@@ -156,13 +218,25 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public string ActiveSceneBadge
     {
         get => _activeSceneBadge;
-        set { _activeSceneBadge = value; OnPropertyChanged(); }
+        set
+        {
+            _activeSceneBadge = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(HasActiveSceneBadge));
+        }
     }
+
+    public bool HasActiveSceneBadge => !string.IsNullOrWhiteSpace(_activeSceneBadge);
 
     public string SelectedTargetPath
     {
         get => _selectedTargetPath;
-        set { _selectedTargetPath = value; OnPropertyChanged(); UpdateCommandStates(); }
+        set
+        {
+            _selectedTargetPath = value;
+            OnPropertyChanged();
+            UpdateCommandStates();
+        }
     }
 
     public string SelectedRunnerPath
@@ -173,11 +247,13 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             _selectedRunnerPath = value;
             OnPropertyChanged();
             OnPropertyChanged(nameof(HasRunnerPath));
+            OnPropertyChanged(nameof(RunnerBadgeText));
             UpdateCommandStates();
         }
     }
 
     public bool HasRunnerPath => !string.IsNullOrWhiteSpace(_selectedRunnerPath);
+    public string RunnerBadgeText => HasRunnerPath ? Path.GetFileNameWithoutExtension(_selectedRunnerPath) : string.Empty;
 
     public string TargetName
     {
@@ -194,7 +270,12 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public string EmbeddingMode
     {
         get => _embeddingMode;
-        set { _embeddingMode = value; OnPropertyChanged(); }
+        set
+        {
+            _embeddingMode = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(ConnectionSummaryText));
+        }
     }
 
     public bool IsRunning
@@ -204,7 +285,10 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         {
             _isRunning = value;
             OnPropertyChanged();
-            OnPropertyChanged(nameof(VisionTierBadgeText));
+            OnPropertyChanged(nameof(IsViewportVisible));
+            OnPropertyChanged(nameof(IsEmptyStageVisible));
+            OnPropertyChanged(nameof(ConnectionSummaryText));
+            OnPropertyChanged(nameof(StatusDotHex));
             UpdateCommandStates();
         }
     }
@@ -212,8 +296,18 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public bool IsBusy
     {
         get => _isBusy;
-        set { _isBusy = value; OnPropertyChanged(); UpdateCommandStates(); }
+        set
+        {
+            _isBusy = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(IsViewportVisible));
+            OnPropertyChanged(nameof(IsEmptyStageVisible));
+            UpdateCommandStates();
+        }
     }
+
+    public bool IsViewportVisible => _isRunning || _isBusy;
+    public bool IsEmptyStageVisible => !_isRunning && !_isBusy;
 
     public string VisionStatusText
     {
@@ -234,34 +328,113 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         {
             _isSensorConnected = value;
             OnPropertyChanged();
-            OnPropertyChanged(nameof(VisionTierBadgeText));
+            OnPropertyChanged(nameof(ConnectionSummaryText));
+            OnPropertyChanged(nameof(StatusDotHex));
             UpdateCommandStates();
         }
     }
 
-    public string VisionTierBadgeText => !IsRunning
-        ? "Tier: Inattivo"
-        : (IsSensorConnected ? "🟢 Tier 2: SensorBridge" : "🔵 Tier 1: BaseWindow (Win32)");
+    public string ConnectionSummaryText => !IsRunning
+        ? "Inattivo"
+        : (IsSensorConnected ? "Sensore connesso" : "Finestra standard");
+
+    public string StatusDotHex => !IsRunning
+        ? "#52525B"
+        : IsHumanTaskActive
+            ? "#38BDF8"
+            : (IsSensorConnected ? "#10B981" : "#A1A1AA");
 
     public bool IsVirtualMouseIsolated
     {
         get => _isVirtualMouseIsolated;
         set
         {
+            if (_isVirtualMouseIsolated == value)
+            {
+                return;
+            }
+
             _isVirtualMouseIsolated = value;
             OnPropertyChanged();
-            OnPropertyChanged(nameof(InputIsolationBadgeText));
-            OnPropertyChanged(nameof(InputIsolationButtonText));
         }
     }
 
-    public string InputIsolationBadgeText => IsVirtualMouseIsolated
-        ? "🤖 Input: Virtual Pointer (Isolato)"
-        : "🖱️ Input: Fisico / Win32";
+    public bool IsHumanTaskActive
+    {
+        get => _isHumanTaskActive;
+        set
+        {
+            _isHumanTaskActive = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(IsStandaloneFeedbackMode));
+            OnPropertyChanged(nameof(StatusDotHex));
+            UpdateCommandStates();
+        }
+    }
 
-    public string InputIsolationButtonText => IsVirtualMouseIsolated
-        ? "🖱️ Usa Mouse Fisico"
-        : "🤖 Isola Puntatore AI";
+    public bool IsStandaloneFeedbackMode => !_isHumanTaskActive;
+
+    public string HumanTaskTitle
+    {
+        get => _humanTaskTitle;
+        set { _humanTaskTitle = value; OnPropertyChanged(); }
+    }
+
+    public string HumanTaskInstructions
+    {
+        get => _humanTaskInstructions;
+        set { _humanTaskInstructions = value; OnPropertyChanged(); }
+    }
+
+    public string HumanTaskChecklistText
+    {
+        get => _humanTaskChecklistText;
+        set
+        {
+            _humanTaskChecklistText = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(HasHumanTaskChecklist));
+        }
+    }
+
+    public bool HasHumanTaskChecklist => !string.IsNullOrWhiteSpace(_humanTaskChecklistText);
+
+    public string HumanTaskNotes
+    {
+        get => _humanTaskNotes;
+        set
+        {
+            _humanTaskNotes = value;
+            if (!string.IsNullOrEmpty(_feedbackConfirmationText))
+            {
+                _feedbackConfirmationText = string.Empty;
+                OnPropertyChanged(nameof(FeedbackConfirmationText));
+                OnPropertyChanged(nameof(HasFeedbackConfirmation));
+            }
+
+            OnPropertyChanged();
+            UpdateCommandStates();
+        }
+    }
+
+    public string FeedbackConfirmationText
+    {
+        get => _feedbackConfirmationText;
+        set
+        {
+            _feedbackConfirmationText = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(HasFeedbackConfirmation));
+        }
+    }
+
+    public bool HasFeedbackConfirmation => !string.IsNullOrWhiteSpace(_feedbackConfirmationText);
+
+    public string AttachedFramesSummary => _humanTaskEvidence.Count == 0
+        ? string.Empty
+        : (_humanTaskEvidence.Count == 1 ? "1 frame allegato" : $"{_humanTaskEvidence.Count} frame allegati");
+
+    public bool HasAttachedFrames => _humanTaskEvidence.Count > 0;
 
     public bool HasScreenshot
     {
@@ -281,33 +454,10 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         set { _isUniformImage = value; OnPropertyChanged(); }
     }
 
-    public string UiInspectionSummary
+    public string LastCaptureCaption
     {
-        get => _uiInspectionSummary;
-        set { _uiInspectionSummary = value; OnPropertyChanged(); }
-    }
-
-    public string HoverCoordinatesText
-    {
-        get => _hoverCoordinatesText;
-        set { _hoverCoordinatesText = value; OnPropertyChanged(); }
-    }
-
-    public bool SendClickOnImageTap
-    {
-        get => _sendClickOnImageTap;
-        set { _sendClickOnImageTap = value; OnPropertyChanged(); }
-    }
-
-    public string UiSearchFilter
-    {
-        get => _uiSearchFilter;
-        set
-        {
-            _uiSearchFilter = value;
-            OnPropertyChanged();
-            RebuildUiElementsList();
-        }
+        get => _lastCaptureCaption;
+        set { _lastCaptureCaption = value; OnPropertyChanged(); }
     }
 
     public string SceneFilterText
@@ -328,10 +478,41 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         set { _controlsSummaryText = value; OnPropertyChanged(); }
     }
 
-    public string CustomKeyInput
+    public string NewControlActionName
     {
-        get => _customKeyInput;
-        set { _customKeyInput = value; OnPropertyChanged(); }
+        get => _newControlActionName;
+        set
+        {
+            _newControlActionName = value;
+            OnPropertyChanged();
+            UpdateCommandStates();
+        }
+    }
+
+    public ControlChannelOption SelectedNewControlChannel
+    {
+        get => _selectedNewControlChannel;
+        set
+        {
+            if (value == null || ReferenceEquals(_selectedNewControlChannel, value))
+            {
+                return;
+            }
+
+            _selectedNewControlChannel = value;
+            OnPropertyChanged();
+        }
+    }
+
+    public string NewControlBindingValue
+    {
+        get => _newControlBindingValue;
+        set
+        {
+            _newControlBindingValue = value;
+            OnPropertyChanged();
+            UpdateCommandStates();
+        }
     }
 
     public string LogSearchText
@@ -364,14 +545,18 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public bool CanRestart => IsRunning && !IsBusy;
     public bool CanCaptureScreenshot => IsRunning && !IsBusy;
     public bool CanDispatchInput => IsRunning && !IsBusy;
-    public bool CanInspectUi => IsRunning && !IsBusy && IsSensorConnected;
     public bool CanInspectScene => IsRunning && !IsBusy && IsSensorConnected;
-    public bool CanToggleInputIsolation => IsRunning && !IsBusy && IsSensorConnected;
+    public bool CanToggleInputIsolation => IsRunning && !IsBusy && IsSensorConnected && !IsHumanTaskActive;
+    public bool CanSaveStandaloneNote => IsRunning || !string.IsNullOrWhiteSpace(HumanTaskNotes);
+    public bool CanAddControlAction =>
+        !string.IsNullOrWhiteSpace(NewControlActionName) &&
+        !string.IsNullOrWhiteSpace(NewControlBindingValue) &&
+        !string.IsNullOrWhiteSpace(TargetName) &&
+        TargetName != "Nessuna applicazione" &&
+        TargetName != "Non valido";
 
     public ICommand BrowseTargetCommand { get; }
-    public ICommand BrowseRunnerCommand { get; }
     public ICommand ClearRunnerCommand { get; }
-    public ICommand RefreshRecentTargetsCommand { get; }
     public ICommand StartCommand { get; }
     public ICommand StopCommand { get; }
     public ICommand RestartCommand { get; }
@@ -380,30 +565,35 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public ICommand ClearLogsCommand { get; }
     public ICommand CopyLogsCommand { get; }
     public ICommand CaptureScreenshotCommand { get; }
-    public ICommand InspectUiElementsCommand { get; }
-    public ICommand ClickUiElementCommand { get; }
+    public ICommand CaptureClipPreviewCommand { get; }
     public ICommand InspectSceneCommand { get; }
     public ICommand ReloadControlsCommand { get; }
     public ICommand TriggerActionCommand { get; }
-    public ICommand SendCustomKeyCommand { get; }
+    public ICommand AddControlActionCommand { get; }
+    public ICommand RemoveControlActionCommand { get; }
+    public ICommand CaptureHumanEvidenceCommand { get; }
+    public ICommand CompleteHumanTaskCommand { get; }
+    public ICommand ReportHumanProblemCommand { get; }
+    public ICommand SaveStandaloneNoteCommand { get; }
 
     public MainWindowViewModel(
         ITargetHostController controller,
         IVisionSensorClient sensorClient,
         IGameControlProfileStore? controlStore = null,
-        IRecentTargetsStore? recentTargetsStore = null)
+        IRecentTargetsStore? recentTargetsStore = null,
+        FrameRingBuffer? ringBuffer = null)
     {
         _controller = controller ?? throw new ArgumentNullException(nameof(controller));
         _sensorClient = sensorClient ?? throw new ArgumentNullException(nameof(sensorClient));
         _controlStore = controlStore;
         _recentTargetsStore = recentTargetsStore;
+        _ringBuffer = ringBuffer;
 
         _controller.StatusChanged += OnControllerStatusChanged;
         _controller.LogReceived += OnControllerLogReceived;
         _controller.ProcessExited += OnControllerProcessExited;
 
         BrowseTargetCommand = new RelayCommand(_ => BrowseTarget());
-        BrowseRunnerCommand = new RelayCommand(_ => BrowseRunner());
         ClearRunnerCommand = new RelayCommand(_ =>
         {
             SelectedRunnerPath = string.Empty;
@@ -412,7 +602,6 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
                 _ = SelectTargetAsync(SelectedTargetPath, null);
             }
         });
-        RefreshRecentTargetsCommand = new RelayCommand(async _ => await LoadRecentTargetsAsync());
         StartCommand = new RelayCommand(async _ => await StartTargetAsync(), _ => CanStart);
         StopCommand = new RelayCommand(async _ => await StopTargetAsync(), _ => CanStop);
         RestartCommand = new RelayCommand(async _ => await RestartTargetAsync(), _ => CanRestart);
@@ -421,14 +610,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         ClearLogsCommand = new RelayCommand(_ => ClearLogs());
         CopyLogsCommand = new RelayCommand(_ => CopyLogsToClipboard());
         CaptureScreenshotCommand = new RelayCommand(async _ => await CaptureScreenshotAsync(), _ => CanCaptureScreenshot);
-        InspectUiElementsCommand = new RelayCommand(async _ => await InspectUiElementsAsync(), _ => CanInspectUi);
-        ClickUiElementCommand = new RelayCommand(async param =>
-        {
-            if (param is UiElementItemViewModel item)
-            {
-                await ClickTargetPointAsync(item.CenterX, item.CenterY, item.DisplayLabel);
-            }
-        }, _ => CanInspectUi);
+        CaptureClipPreviewCommand = new RelayCommand(async _ => await CaptureRecentClipPreviewAsync(), _ => CanCaptureScreenshot);
         InspectSceneCommand = new RelayCommand(async _ => await InspectSceneAsync(), _ => CanInspectScene);
         ReloadControlsCommand = new RelayCommand(async _ => await LoadControlProfileAsync());
         TriggerActionCommand = new RelayCommand(async param =>
@@ -438,13 +620,39 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
                 await TriggerSemanticActionAsync(actionName);
             }
         }, _ => CanDispatchInput);
-        SendCustomKeyCommand = new RelayCommand(async _ => await SendCustomKeyAsync(), _ => CanDispatchInput);
+        AddControlActionCommand = new RelayCommand(async _ => await AddCustomControlActionAsync(), _ => CanAddControlAction);
+        RemoveControlActionCommand = new RelayCommand(async param =>
+        {
+            if (param is string actionName && !string.IsNullOrWhiteSpace(actionName))
+            {
+                await RemoveControlActionAsync(actionName);
+            }
+        });
+        CaptureHumanEvidenceCommand = new RelayCommand(async _ => await CaptureHumanEvidenceSnapshotAsync(), _ => IsRunning);
+        CompleteHumanTaskCommand = new RelayCommand(async _ => await FinishHumanTaskAsync(HumanTaskOutcomeStatus.Completed), _ => IsHumanTaskActive);
+        ReportHumanProblemCommand = new RelayCommand(async _ => await FinishHumanTaskAsync(HumanTaskOutcomeStatus.ProblemReported), _ => IsHumanTaskActive);
+        SaveStandaloneNoteCommand = new RelayCommand(async _ => await SaveStandaloneNoteAsync(), _ => CanSaveStandaloneNote);
 
         PopulateDefaultControlActions();
 
         if (_recentTargetsStore != null)
         {
             _ = LoadRecentTargetsAsync();
+        }
+    }
+
+    public IntPtr EmbeddedTargetHwnd => _controller.EmbeddedTargetHwnd;
+
+    public void SetUserResizing(bool isResizing)
+    {
+        _controller.IsUserResizing = isResizing;
+        if (!isResizing && IsRunning && GetContainerPixelSizeFunc != null)
+        {
+            var (pxW, pxH) = GetContainerPixelSizeFunc();
+            if (pxW > 0 && pxH > 0)
+            {
+                _controller.Resize(pxW, pxH);
+            }
         }
     }
 
@@ -465,9 +673,16 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
                 {
                     RecentTargets.Add(item);
                 }
+
+                if (_selectedRecentTarget == null && !string.IsNullOrEmpty(_selectedTargetPath))
+                {
+                    _selectedRecentTarget = RecentTargets.FirstOrDefault(r =>
+                        string.Equals(r.TargetPath, _selectedTargetPath, StringComparison.OrdinalIgnoreCase));
+                    OnPropertyChanged(nameof(SelectedRecentTarget));
+                }
             }
 
-            if (Application.Current?.Dispatcher != null)
+            if (Application.Current?.Dispatcher != null && !Application.Current.Dispatcher.CheckAccess())
             {
                 Application.Current.Dispatcher.Invoke(ApplyRecent);
             }
@@ -478,7 +693,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         }
         catch (Exception ex)
         {
-            AddLog($"[Host] Impossibile caricare i target recenti: {ex.Message}");
+            AddLog($"[Host] Errore caricamento recenti: {ex.Message}");
         }
     }
 
@@ -486,33 +701,38 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     {
         var dialog = new OpenFileDialog
         {
-            Filter = "Giochi & ROM (*.exe;*.iso;*.chd;*.bin;*.cue;*.gba;*.nds;*.sfc;*.nes)|*.exe;*.iso;*.chd;*.bin;*.cue;*.gba;*.nds;*.sfc;*.nes|Tutti i file (*.*)|*.*",
-            Title = "Seleziona l'eseguibile del gioco o la ROM/ISO"
+            Filter = "Applicazioni e ROM (*.exe;*.iso;*.chd;*.bin;*.cue;*.gba;*.nds;*.sfc;*.nes)|*.exe;*.iso;*.chd;*.bin;*.cue;*.gba;*.nds;*.sfc;*.nes|Tutti i file (*.*)|*.*",
+            Title = "Seleziona applicazione o ROM"
         };
 
-        if (dialog.ShowDialog() == true)
+        if (dialog.ShowDialog() != true)
         {
-            string? runner = string.IsNullOrWhiteSpace(SelectedRunnerPath) ? null : SelectedRunnerPath;
-            _ = SelectTargetAsync(dialog.FileName, runner);
+            return;
         }
-    }
 
-    public void BrowseRunner()
-    {
-        var dialog = new OpenFileDialog
-        {
-            Filter = "Eseguibile Emulatore / Runner (*.exe)|*.exe|Tutti i file (*.*)|*.*",
-            Title = "Seleziona l'emulatore o runner opzionale (es. pcsx2-qt.exe, dolphin.exe)"
-        };
+        string chosenPath = dialog.FileName;
+        string ext = Path.GetExtension(chosenPath);
+        string? runner = string.IsNullOrWhiteSpace(SelectedRunnerPath) ? null : SelectedRunnerPath;
 
-        if (dialog.ShowDialog() == true)
+        if (RomExtensions.Contains(ext) && string.IsNullOrWhiteSpace(runner))
         {
-            SelectedRunnerPath = dialog.FileName;
-            if (!string.IsNullOrWhiteSpace(SelectedTargetPath))
+            var runnerDialog = new OpenFileDialog
             {
-                _ = SelectTargetAsync(SelectedTargetPath, SelectedRunnerPath);
+                Filter = "Emulatore (*.exe)|*.exe|Tutti i file (*.*)|*.*",
+                Title = "Seleziona l'emulatore con cui aprire questa ROM"
+            };
+
+            if (runnerDialog.ShowDialog() == true)
+            {
+                runner = runnerDialog.FileName;
             }
         }
+        else if (string.Equals(ext, ".exe", StringComparison.OrdinalIgnoreCase))
+        {
+            runner = null;
+        }
+
+        _ = SelectTargetAsync(chosenPath, runner);
     }
 
     public async Task SelectTargetAsync(string targetPath, string? runnerPath = null, string? extraArguments = null)
@@ -524,15 +744,15 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         if (res.IsSuccess)
         {
             TargetName = res.Value.TargetName;
-            StatusText = $"Pronto: {res.Value.TargetName}";
-            AddLog($"[Host] Target preparato: {res.Value.TargetName} ({res.Value.TargetPath})");
+            StatusText = $"Pronto · {res.Value.TargetName}";
+            AddLog($"[Host] Selezionato: {res.Value.TargetName}");
             await LoadControlProfileAsync();
         }
         else
         {
             TargetName = "Non valido";
             StatusText = res.Error;
-            AddLog($"[Host] Errore selezione target: {res.Error}");
+            AddLog($"[Host] {res.Error}");
         }
     }
 
@@ -543,6 +763,28 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         SelectedRunnerPath = spec.RunnerPath ?? string.Empty;
         TargetName = spec.TargetName;
         _controller.SelectLaunchSpec(spec);
+
+        if (spec.TargetWidth >= 320 && spec.TargetHeight >= 180 &&
+            (spec.TargetWidth != TargetHostController.DefaultTargetWidth ||
+             spec.TargetHeight != TargetHostController.DefaultTargetHeight))
+        {
+            var match = InternalResolutions.FirstOrDefault(r => r.Width == spec.TargetWidth && r.Height == spec.TargetHeight);
+            if (match != null)
+            {
+                SelectedInternalResolution = match;
+            }
+            else
+            {
+                _targetInternalWidth = spec.TargetWidth;
+                _targetInternalHeight = spec.TargetHeight;
+                _controller.SetInternalResolution(spec.TargetWidth, spec.TargetHeight);
+            }
+        }
+        else
+        {
+            _controller.SetInternalResolution(_selectedInternalResolution.Width, _selectedInternalResolution.Height);
+        }
+
         await LoadControlProfileAsync();
     }
 
@@ -565,8 +807,13 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             TargetName = sel.Value.TargetName;
         }
 
+        _controller.SetInternalResolution(_selectedInternalResolution.Width, _selectedInternalResolution.Height);
+
         IsBusy = true;
+        _lastSyncedSensorWidth = 0;
+        _lastSyncedSensorHeight = 0;
         ViewportPresetChanged?.Invoke();
+
         IntPtr hwnd = GetContainerHwndFunc();
         var (pxW, pxH) = GetContainerPixelSizeFunc();
 
@@ -578,8 +825,10 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
 
         if (success)
         {
-            VisionStatusText = "Tier 1 BaseWindow attivo (Cattura Win32 pronta • Ricerca SensorBridge...)";
+            _ringBuffer?.Clear();
+            VisionStatusText = "Connessione in corso...";
             ViewportPresetChanged?.Invoke();
+            SessionStateChanged?.Invoke();
             StartSensorMonitoring();
 
             if (_recentTargetsStore != null && _controller.ActiveSpec != null)
@@ -600,16 +849,20 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     {
         IsBusy = true;
         StopSensorMonitoring();
+        CancelSensorResizeDebounce();
         await _controller.StopAsync();
         IsRunning = false;
-        EmbeddingMode = "Nessuno";
-        VisionStatusText = "Inattivo (Target fermato)";
-        VisionCapabilitiesText = "-";
-        ActiveSceneBadge = "Scena: -";
+        EmbeddingMode = "Inattivo";
+        VisionStatusText = "Inattivo";
+        VisionCapabilitiesText = string.Empty;
+        ActiveSceneBadge = string.Empty;
         IsSensorConnected = false;
         IsVirtualMouseIsolated = false;
+        CancelActiveHumanTask(HumanTaskOutcomeStatus.Cancelled);
+        _ringBuffer?.Clear();
         _activeCapabilities.Clear();
         IsBusy = false;
+        SessionStateChanged?.Invoke();
     }
 
     public async Task RestartTargetAsync()
@@ -621,6 +874,10 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
 
         IsBusy = true;
         StopSensorMonitoring();
+        CancelSensorResizeDebounce();
+        _lastSyncedSensorWidth = 0;
+        _lastSyncedSensorHeight = 0;
+
         IntPtr hwnd = GetContainerHwndFunc();
         var (pxW, pxH) = GetContainerPixelSizeFunc();
 
@@ -632,7 +889,9 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
 
         if (success)
         {
+            _ringBuffer?.Clear();
             ViewportPresetChanged?.Invoke();
+            SessionStateChanged?.Invoke();
             StartSensorMonitoring();
         }
     }
@@ -651,60 +910,166 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             return;
         }
 
-        _controller.Resize(
-            pixelWidth,
-            pixelHeight,
-            ViewportCalculator.ReferenceDesignWidth,
-            ViewportCalculator.ReferenceDesignHeight);
+        _controller.Resize(pixelWidth, pixelHeight);
+    }
+
+    private void ScheduleDebouncedSensorResize(int pixelWidth, int pixelHeight, int delayMs)
+    {
+        if (!IsSensorConnected || !IsRunning)
+        {
+            return;
+        }
+
+        int evenW = Math.Max(320, pixelWidth & ~1);
+        int evenH = Math.Max(180, pixelHeight & ~1);
+        if (Math.Abs(evenW - _lastSyncedSensorWidth) <= 2 && Math.Abs(evenH - _lastSyncedSensorHeight) <= 2)
+        {
+            return;
+        }
+
+        CancelSensorResizeDebounce();
+        var cts = new CancellationTokenSource();
+        _sensorResizeDebounceCts = cts;
+        var ct = cts.Token;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(delayMs, ct).ConfigureAwait(false);
+                if (ct.IsCancellationRequested || !IsRunning || !IsSensorConnected || _controller.IsUserResizing)
+                {
+                    return;
+                }
+
+                string? baseUrl = _controller.ActiveSensorBaseUrl;
+                string? token = _controller.ActiveSensorToken;
+                if (string.IsNullOrEmpty(baseUrl) || string.IsNullOrEmpty(token))
+                {
+                    return;
+                }
+
+                var res = await _sensorClient.ResizeAsync(baseUrl, token, evenW, evenH, ct).ConfigureAwait(false);
+                if (res.IsSuccess)
+                {
+                    _lastSyncedSensorWidth = evenW;
+                    _lastSyncedSensorHeight = evenH;
+                    _targetInternalWidth = evenW;
+                    _targetInternalHeight = evenH;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch
+            {
+            }
+        }, ct);
+    }
+
+    private void CancelSensorResizeDebounce()
+    {
+        if (_sensorResizeDebounceCts != null)
+        {
+            _sensorResizeDebounceCts.Cancel();
+            _sensorResizeDebounceCts.Dispose();
+            _sensorResizeDebounceCts = null;
+        }
     }
 
     private void UpdateViewportBadge(int pxW, int pxH)
     {
-        int w = pxW > 0 ? pxW : _targetInternalWidth;
-        int h = pxH > 0 ? pxH : _targetInternalHeight;
-        ViewportResolutionBadge = $"{w}×{h}px • 16:9 (Ref 1920×1080)";
+        int internalW = _targetInternalWidth > 0 ? _targetInternalWidth : TargetHostController.DefaultTargetWidth;
+        int internalH = _targetInternalHeight > 0 ? _targetInternalHeight : TargetHostController.DefaultTargetHeight;
+        ViewportResolutionBadge = pxW > 0 && pxH > 0 && (pxW != internalW || pxH != internalH)
+            ? $"{internalW} × {internalH} (vista {pxW}×{pxH})"
+            : $"{internalW} × {internalH}";
     }
 
     public async Task LoadControlProfileAsync()
     {
-        if (_controlStore == null || string.IsNullOrWhiteSpace(TargetName) || TargetName == "Nessun target selezionato")
+        if (_controlStore == null || string.IsNullOrWhiteSpace(TargetName) || TargetName == "Nessuna applicazione" || TargetName == "Non valido")
         {
             PopulateDefaultControlActions();
             return;
         }
 
         string profilePath = VisionConfigPaths.ResolveControlProfilePath(TargetName);
-        var loaded = await _controlStore.LoadProfileAsync(profilePath);
-        _activeControlProfile = loaded;
-
-        if (loaded != null && loaded.Actions.Count > 0)
+        if (File.Exists(profilePath))
         {
-            ControlActions.Clear();
-            foreach (var entry in loaded.Actions)
-            {
-                ControlActions.Add(ControlActionItemViewModel.FromEntry(entry));
-            }
-
-            ControlsSummaryText = $"Profilo caricato ({loaded.Actions.Count} azioni) da {Path.GetFileName(profilePath)}.";
+            _lastControlProfileWriteUtc = File.GetLastWriteTimeUtc(profilePath);
         }
         else
         {
-            PopulateDefaultControlActions();
-            ControlsSummaryText = "Nessun controls.json personalizzato trovato: attivi i fallback standard.";
+            _lastControlProfileWriteUtc = DateTime.MinValue;
+        }
+
+        var loaded = await _controlStore.LoadProfileAsync(profilePath).ConfigureAwait(false);
+
+        void ApplyLoaded()
+        {
+            _activeControlProfile = loaded;
+            if (loaded != null && loaded.Actions.Count > 0)
+            {
+                ControlActions.Clear();
+                foreach (var entry in loaded.Actions)
+                {
+                    ControlActions.Add(ControlActionItemViewModel.FromEntry(entry));
+                }
+
+                string countLabel = loaded.Actions.Count == 1 ? "1 comando" : $"{loaded.Actions.Count} comandi";
+                ControlsSummaryText = $"{TargetName} · {countLabel}";
+            }
+            else
+            {
+                PopulateDefaultControlActions();
+                ControlsSummaryText = $"{TargetName} · Comandi base";
+            }
+        }
+
+        if (Application.Current?.Dispatcher != null && !Application.Current.Dispatcher.CheckAccess())
+        {
+            Application.Current.Dispatcher.Invoke(ApplyLoaded);
+        }
+        else
+        {
+            ApplyLoaded();
         }
     }
 
     private void PopulateDefaultControlActions()
     {
         ControlActions.Clear();
-        ControlActions.Add(new ControlActionItemViewModel("Confirm", "Confirm / Accetta", "builtin", "Key: Enter | Pad: South"));
-        ControlActions.Add(new ControlActionItemViewModel("Cancel", "Cancel / Indietro", "builtin", "Key: Escape | Pad: East"));
-        ControlActions.Add(new ControlActionItemViewModel("Pause", "Pause / Menu", "builtin", "Key: Escape | Pad: Start"));
+        ControlActions.Add(new ControlActionItemViewModel("Confirm", "Conferma", "builtin", "base", "Tastiera · Enter  ·  Gamepad · South", IsRemovable: false));
+        ControlActions.Add(new ControlActionItemViewModel("Cancel", "Indietro", "builtin", "base", "Tastiera · Escape  ·  Gamepad · East", IsRemovable: false));
+        ControlActions.Add(new ControlActionItemViewModel("Pause", "Pausa / Menu", "builtin", "base", "Tastiera · Escape  ·  Gamepad · Start", IsRemovable: false));
+        ControlsSummaryText = "Comandi base";
+    }
+
+    private async Task RefreshControlsIfChangedOnDiskAsync()
+    {
+        if (_controlStore == null || string.IsNullOrWhiteSpace(TargetName) || TargetName == "Nessuna applicazione" || TargetName == "Non valido")
+        {
+            return;
+        }
+
+        try
+        {
+            string profilePath = VisionConfigPaths.ResolveControlProfilePath(TargetName);
+            DateTime currentWriteUtc = File.Exists(profilePath) ? File.GetLastWriteTimeUtc(profilePath) : DateTime.MinValue;
+            if (currentWriteUtc != _lastControlProfileWriteUtc)
+            {
+                await LoadControlProfileAsync().ConfigureAwait(false);
+            }
+        }
+        catch
+        {
+        }
     }
 
     public async Task TriggerSemanticActionAsync(string actionName)
     {
-        if (!IsRunning)
+        if (!IsRunning || string.IsNullOrWhiteSpace(actionName))
         {
             return;
         }
@@ -719,69 +1084,107 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         if (resolved.IsFailure)
         {
             StatusText = resolved.Error.Message;
-            AddLog($"[Controls] {resolved.Error.Code}: {resolved.Error.Message}");
             return;
         }
 
-        await DispatchVisionInputAsync(resolved.Value, $"Azione '{actionName}'");
-    }
-
-    public async Task SendCustomKeyAsync()
-    {
-        if (!IsRunning || string.IsNullOrWhiteSpace(CustomKeyInput))
-        {
-            return;
-        }
-
-        var req = new VisionInputRequest
-        {
-            Channel = VisionConstants.ChannelKeyboard,
-            Action = "press",
-            Key = CustomKeyInput.Trim(),
-            HoldFrames = 6
-        };
-
-        await DispatchVisionInputAsync(req, $"Tasto '{CustomKeyInput.Trim()}'");
-    }
-
-    public async Task DispatchVisionInputAsync(VisionInputRequest request, string label)
-    {
-        ArgumentNullException.ThrowIfNull(request);
-
-        IsBusy = true;
         string? baseUrl = _controller.ActiveSensorBaseUrl;
         string? token = _controller.ActiveSensorToken;
 
         if (IsSensorConnected && !string.IsNullOrEmpty(baseUrl) && !string.IsNullOrEmpty(token))
         {
-            var res = await _sensorClient.SendInputAsync(baseUrl, token, request);
+            var res = await _sensorClient.SendInputAsync(baseUrl, token, resolved.Value);
             if (res.IsSuccess)
             {
-                if (request.Channel == VisionConstants.ChannelPointer && request.Action == "click")
-                {
-                    IsVirtualMouseIsolated = true;
-                }
-
-                StatusText = $"{label} inviato via SensorBridge: {res.Value.Message}";
-                AddLog($"[SensorBridge] {res.Value.Message}");
-                await Task.Delay(200);
-                IsBusy = false;
-                await CaptureScreenshotAsync();
+                StatusText = $"Comando inviato · {actionName}";
+                AddLog($"[Comandi] {actionName} -> {res.Value.Message}");
                 return;
             }
         }
 
-        var fallbackResp = await Task.Run(() => _controller.DispatchBaseWindowInput(request));
-        StatusText = fallbackResp.Success
-            ? $"{label} inviato via Tier 1 BaseWindow."
-            : $"Errore invio {label}: {fallbackResp.Message}";
-        AddLog($"[Host] {fallbackResp.Message}");
-        await Task.Delay(180);
-        IsBusy = false;
-        if (fallbackResp.Success)
+        var fallback = await Task.Run(() => _controller.DispatchBaseWindowInput(resolved.Value));
+        StatusText = fallback.Success
+            ? $"Comando inviato · {actionName}"
+            : $"Errore comando · {fallback.Message}";
+        AddLog($"[Comandi] {actionName} -> {fallback.Message}");
+    }
+
+    public async Task AddCustomControlActionAsync()
+    {
+        if (_controlStore == null || !CanAddControlAction)
         {
-            await CaptureScreenshotAsync();
+            return;
         }
+
+        string display = NewControlActionName.Trim();
+        string bindingRaw = NewControlBindingValue.Trim();
+        string id = BuildCompactActionId(display);
+
+        InputChannel channel = SelectedNewControlChannel.Channel;
+        var binding = channel == InputChannel.Gamepad
+            ? new Candied.Vision.Controls.InputBinding(InputChannel.Gamepad, GamepadButton: bindingRaw, HoldFrames: 6)
+            : new Candied.Vision.Controls.InputBinding(InputChannel.Keyboard, Key: bindingRaw, HoldFrames: 6);
+
+        var newEntry = new ControlActionEntry(
+            ActionName: id,
+            DisplayName: display,
+            Source: "user",
+            Bindings: [binding]);
+
+        string profilePath = VisionConfigPaths.ResolveControlProfilePath(TargetName);
+        await _controlStore.MergeAndSaveActionsAsync(
+            profilePath,
+            TargetName,
+            TargetName,
+            [newEntry],
+            overwriteHigherPrioritySources: true);
+
+        NewControlActionName = string.Empty;
+        NewControlBindingValue = string.Empty;
+        await LoadControlProfileAsync();
+        StatusText = $"Comando associato · {display} ({bindingRaw})";
+    }
+
+    public async Task RemoveControlActionAsync(string actionName)
+    {
+        if (_controlStore == null || string.IsNullOrWhiteSpace(actionName) || _activeControlProfile == null)
+        {
+            return;
+        }
+
+        var remaining = _activeControlProfile.Actions
+            .Where(a => !string.Equals(a.ActionName, actionName, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        string profilePath = VisionConfigPaths.ResolveControlProfilePath(TargetName);
+        var updated = new GameControlProfile(
+            _activeControlProfile.TargetId,
+            _activeControlProfile.TargetName,
+            DateTimeOffset.UtcNow,
+            remaining);
+
+        await _controlStore.SaveProfileAsync(profilePath, updated);
+        await LoadControlProfileAsync();
+        StatusText = $"Comando rimosso · {actionName}";
+    }
+
+    private static string BuildCompactActionId(string displayName)
+    {
+        var sb = new StringBuilder(displayName.Length);
+        bool capitalizeNext = true;
+        foreach (char c in displayName)
+        {
+            if (char.IsLetterOrDigit(c))
+            {
+                sb.Append(capitalizeNext ? char.ToUpperInvariant(c) : c);
+                capitalizeNext = false;
+            }
+            else
+            {
+                capitalizeNext = true;
+            }
+        }
+
+        return sb.Length > 0 ? sb.ToString() : "CustomAction";
     }
 
     public async Task SetInputIsolationAsync(bool isolate)
@@ -793,7 +1196,6 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             return;
         }
 
-        IsBusy = true;
         var req = new VisionInputRequest
         {
             Channel = VisionConstants.ChannelPointer,
@@ -806,246 +1208,77 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         {
             IsVirtualMouseIsolated = isolate;
             StatusText = isolate
-                ? "Puntatore Virtuale AI isolato (il mouse fisico non interferisce col gioco)."
-                : "Mouse Fisico riattivato.";
-            AddLog($"[SensorBridge] {res.Value.Message}");
+                ? "Input fisico bloccato per questa finestra"
+                : $"In esecuzione · {TargetName}";
         }
-        else
-        {
-            StatusText = $"Impossibile cambiare modalità puntatore: {res.Error.Message}";
-            AddLog($"[SensorBridge] Errore isolamento input: {res.Error.Message}");
-        }
-
-        IsBusy = false;
-    }
-
-    public void UpdateHoverCoordinates(double controlX, double controlY, double controlWidth, double controlHeight)
-    {
-        if (!HasScreenshot)
-        {
-            HoverCoordinatesText = "Cattura uno screenshot per ispezionare le coordinate.";
-            return;
-        }
-
-        var (frameX, frameY, refX, refY, inBounds) = ViewportCalculator.ImageControlToFrameCoordinates(
-            controlX,
-            controlY,
-            controlWidth,
-            controlHeight,
-            _lastScreenshotPixelWidth,
-            _lastScreenshotPixelHeight);
-
-        if (!inBounds)
-        {
-            HoverCoordinatesText = "Cursore fuori dall'area del frame.";
-            return;
-        }
-
-        HoverCoordinatesText = $"Frame ({_lastScreenshotPixelWidth}×{_lastScreenshotPixelHeight}): X={frameX}, Y={frameY}  •  1080p Ref: X={refX}, Y={refY}";
-    }
-
-    public async Task ClickOnScreenshotPreviewAsync(double controlX, double controlY, double controlWidth, double controlHeight)
-    {
-        if (!HasScreenshot)
-        {
-            return;
-        }
-
-        var (frameX, frameY, refX, refY, inBounds) = ViewportCalculator.ImageControlToFrameCoordinates(
-            controlX,
-            controlY,
-            controlWidth,
-            controlHeight,
-            _lastScreenshotPixelWidth,
-            _lastScreenshotPixelHeight);
-
-        if (!inBounds)
-        {
-            return;
-        }
-
-        try
-        {
-            Clipboard.SetText($"{frameX}, {frameY}");
-        }
-        catch
-        {
-        }
-
-        if (!SendClickOnImageTap)
-        {
-            StatusText = $"Coordinate copiate negli appunti: Frame ({frameX}, {frameY}) | 1080p ({refX}, {refY})";
-            return;
-        }
-
-        await ClickTargetPointAsync(frameX, frameY, $"Frame ({frameX}, {frameY})");
-    }
-
-    public async Task ClickTargetPointAsync(float frameX, float frameY, string targetDescription)
-    {
-        var req = new VisionInputRequest
-        {
-            Channel = VisionConstants.ChannelPointer,
-            Action = "click",
-            X = frameX,
-            Y = frameY,
-            Button = 0,
-            HoldFrames = 6
-        };
-
-        await DispatchVisionInputAsync(req, $"Click su {targetDescription}");
     }
 
     public async Task CaptureScreenshotAsync()
     {
         if (!IsRunning)
         {
-            StatusText = "Nessuna finestra attiva da catturare.";
             return;
         }
 
-        IsBusy = true;
-        string? baseUrl = _controller.ActiveSensorBaseUrl;
-        string? token = _controller.ActiveSensorToken;
-
-        if (IsSensorConnected && !string.IsNullOrEmpty(baseUrl) && !string.IsNullOrEmpty(token))
-        {
-            StatusText = "Cattura frame via Tier 2 SensorBridge...";
-            var result = await _sensorClient.CaptureScreenshotAsync(baseUrl, token);
-            if (result.IsSuccess)
-            {
-                ApplyCapturedFrame(result.Value.PngBytes, result.Value.IsUniform, VisionTier.SensorBridge);
-                IsBusy = false;
-                return;
-            }
-        }
-
-        StatusText = "Cattura frame finestra via Tier 1 BaseWindow (Win32)...";
-        byte[] extBytes = await Task.Run(() => _controller.CaptureExternalScreenshot());
-        if (extBytes.Length > 0)
+        byte[] bytes = await CaptureLiveFrameBytesAsync();
+        if (bytes.Length > 0)
         {
             bool uniform = false;
             try
             {
-                uniform = PurePngDecoder.IsUniformColor(extBytes);
+                uniform = PurePngDecoder.IsUniformColor(bytes);
             }
             catch
             {
             }
 
-            ApplyCapturedFrame(extBytes, uniform, VisionTier.BaseWindow);
+            string? savedPath = TrySaveSnapshotToTargetFolder(bytes, "frame");
+            ApplyCapturedFrame(bytes, uniform, savedPath);
         }
         else
         {
-            StatusText = "Impossibile catturare il frame della finestra ospitata.";
-            AddLog("[Host] Cattura finestra Win32 ha restituito 0 byte.");
+            StatusText = "Acquisizione frame non riuscita";
         }
-
-        IsBusy = false;
     }
 
-    private void ApplyCapturedFrame(byte[] pngBytes, bool isUniform, VisionTier tier)
+    private string? TrySaveSnapshotToTargetFolder(byte[] pngBytes, string prefix)
+    {
+        try
+        {
+            string dir = VisionConfigPaths.ResolveScreenshotsDirectory(string.IsNullOrWhiteSpace(TargetName) ? "Session" : TargetName);
+            Directory.CreateDirectory(dir);
+            string fileName = $"{prefix}_{DateTime.UtcNow.ToString("yyyyMMdd_HHmmssfff", CultureInfo.InvariantCulture)}.png";
+            string fullPath = Path.Combine(dir, fileName);
+            File.WriteAllBytes(fullPath, pngBytes);
+            return fullPath;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private void ApplyCapturedFrame(byte[] pngBytes, bool isUniform, string? savedFilePath = null)
     {
         _lastScreenshotBytes = pngBytes;
+        _ringBuffer?.RecordFrame(pngBytes);
         IsUniformImage = isUniform;
 
         try
         {
             var bmp = LoadBitmapFromBytes(pngBytes);
-            _lastScreenshotPixelWidth = bmp.PixelWidth > 0 ? bmp.PixelWidth : 1280;
-            _lastScreenshotPixelHeight = bmp.PixelHeight > 0 ? bmp.PixelHeight : 720;
+            _lastScreenshotPixelWidth = bmp.PixelWidth > 0 ? bmp.PixelWidth : 1920;
+            _lastScreenshotPixelHeight = bmp.PixelHeight > 0 ? bmp.PixelHeight : 1080;
             ScreenshotImage = bmp;
             HasScreenshot = true;
-            UpdateViewportBadge(_lastScreenshotPixelWidth, _lastScreenshotPixelHeight);
 
-            string tierName = tier == VisionTier.SensorBridge ? "Tier 2 Sensor" : "Tier 1 BaseWindow";
-            StatusText = $"Frame catturato ({_lastScreenshotPixelWidth}×{_lastScreenshotPixelHeight}px • {tierName})" +
-                         (isUniform ? " [ATTENZIONE: Frame uniforme!]" : string.Empty);
-            AddLog($"[Host] Screenshot {tierName}: {_lastScreenshotPixelWidth}×{_lastScreenshotPixelHeight}px ({pngBytes.Length} byte)");
+            string fileLabel = savedFilePath != null ? $" · {Path.GetFileName(savedFilePath)}" : string.Empty;
+            LastCaptureCaption = $"{_lastScreenshotPixelWidth} × {_lastScreenshotPixelHeight}{fileLabel}";
+            StatusText = $"Frame acquisito ({_lastScreenshotPixelWidth} × {_lastScreenshotPixelHeight})";
         }
         catch (Exception ex)
         {
-            StatusText = $"Errore decodifica PNG: {ex.Message}";
-            AddLog($"[Host] Errore decodifica PNG: {ex.Message}");
-        }
-    }
-
-    public async Task InspectUiElementsAsync()
-    {
-        string? baseUrl = _controller.ActiveSensorBaseUrl;
-        string? token = _controller.ActiveSensorToken;
-
-        if (!IsSensorConnected || string.IsNullOrEmpty(baseUrl) || string.IsNullOrEmpty(token))
-        {
-            StatusText = "Sensore Tier 2 non attivo per l'ispezione UI.";
-            return;
-        }
-
-        IsBusy = true;
-        StatusText = "Ispezione albero UI e cattura frame in corso...";
-
-        var shotResult = await _sensorClient.CaptureScreenshotAsync(baseUrl, token);
-        if (shotResult.IsSuccess)
-        {
-            ApplyCapturedFrame(shotResult.Value.PngBytes, shotResult.Value.IsUniform, VisionTier.SensorBridge);
-        }
-
-        var elementsResult = await _sensorClient.GetUiElementsAsync(baseUrl, token);
-        if (elementsResult.IsSuccess)
-        {
-            var elements = elementsResult.Value;
-            _lastUiElements = elements;
-            RebuildUiElementsList();
-
-            UiInspectionSummary = $"Rilevati {elements.Count} elementi UI ({UiElementItems.Count} nel filtro).";
-            AddLog($"[SensorBridge] Rilevati {elements.Count} elementi interattivi UI.");
-
-            if (_lastScreenshotBytes != null && ScreenshotImage is BitmapSource baseBitmap)
-            {
-                try
-                {
-                    ScreenshotImage = DrawUiOverlay(baseBitmap, elements);
-                    HasScreenshot = true;
-                }
-                catch (Exception ex)
-                {
-                    AddLog($"[Host] Errore disegno overlay UI: {ex.Message}");
-                }
-            }
-
-            StatusText = $"Ispezione UI completata: {elements.Count} elementi tracciati.";
-        }
-        else
-        {
-            StatusText = $"Errore ispezione UI: {elementsResult.Error.Message}";
-            AddLog($"[SensorBridge] Ispezione UI fallita: {elementsResult.Error.Code} - {elementsResult.Error.Message}");
-        }
-
-        IsBusy = false;
-    }
-
-    private void RebuildUiElementsList()
-    {
-        UiElementItems.Clear();
-        foreach (var dto in _lastUiElements)
-        {
-            if (!dto.Visible)
-            {
-                continue;
-            }
-
-            var vm = UiElementItemViewModel.FromDto(dto, _lastScreenshotPixelWidth, _lastScreenshotPixelHeight);
-            if (!string.IsNullOrWhiteSpace(_uiSearchFilter))
-            {
-                string filter = _uiSearchFilter.Trim();
-                if (!vm.DisplayLabel.Contains(filter, StringComparison.OrdinalIgnoreCase) &&
-                    !vm.Type.Contains(filter, StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-            }
-
-            UiElementItems.Add(vm);
+            StatusText = $"Errore immagine: {ex.Message}";
         }
     }
 
@@ -1056,22 +1289,15 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
 
         if (!IsSensorConnected || string.IsNullOrEmpty(baseUrl) || string.IsNullOrEmpty(token))
         {
-            StatusText = "Sensore Tier 2 non attivo per l'ispezione scena.";
+            SceneSummaryText = "Sensore non connesso.";
             return;
         }
-
-        IsBusy = true;
-        StatusText = "Ispezione grafo scena e telecamere in corso...";
 
         var sceneInfoResult = await _sensorClient.GetSceneInfoAsync(baseUrl, token);
         if (sceneInfoResult.IsSuccess)
         {
             var s = sceneInfoResult.Value;
-            ActiveSceneBadge = $"Scena: {s.ActiveSceneName} ({s.RootCount} root)";
-            if (s.ScreenWidth > 0 && s.ScreenHeight > 0)
-            {
-                UpdateViewportBadge(s.ScreenWidth, s.ScreenHeight);
-            }
+            ActiveSceneBadge = s.ActiveSceneName;
         }
 
         string? filter = string.IsNullOrWhiteSpace(_sceneFilterText) ? null : _sceneFilterText.Trim();
@@ -1091,19 +1317,12 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
                 SceneNodes.Add(SceneNodeItemViewModel.FromDto(node));
             }
 
-            SceneSummaryText = $"Telecamere: {SceneCameras.Count}  •  Nodi scena: {SceneNodes.Count}" +
-                               (filter != null ? $" (Filtro: '{filter}')" : string.Empty);
-            StatusText = $"Scena ispezionata: {SceneCameras.Count} telecamere, {SceneNodes.Count} nodi.";
-            AddLog($"[SensorBridge] Scena ispezionata: {SceneCameras.Count} telecamere, {SceneNodes.Count} nodi.");
+            SceneSummaryText = $"{SceneNodes.Count} oggetti · {SceneCameras.Count} camere";
         }
         else
         {
-            SceneSummaryText = $"Errore ispezione scena: {graphResult.Error.Message}";
-            StatusText = SceneSummaryText;
-            AddLog($"[SensorBridge] Errore /scene/nodes: {graphResult.Error.Message}");
+            SceneSummaryText = graphResult.Error.Message;
         }
-
-        IsBusy = false;
     }
 
     private void StartSensorMonitoring()
@@ -1129,7 +1348,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
                 var helloResult = await _sensorClient.GetHelloAsync(baseUrl, token, ct);
                 if (helloResult.IsSuccess)
                 {
-                    await RefreshSensorTelemetryAsync(baseUrl, token, helloResult.Value, isInitialHandshake: true, ct);
+                    await RefreshSensorTelemetryAsync(baseUrl, token, helloResult.Value, isInitialHandshake: true, includeSceneQuery: true, ct);
                     connected = true;
                     break;
                 }
@@ -1139,24 +1358,29 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             {
                 Application.Current?.Dispatcher.Invoke(() =>
                 {
-                    VisionStatusText = "Modalità Tier 1 BaseWindow attiva (Nessun sensore in-game rilevato)";
-                    VisionCapabilitiesText = "Screenshot finestra Win32 + Input Mouse/Tastiera/Gamepad fallback attivi.";
+                    VisionStatusText = "Finestra standard";
                 });
-                return;
             }
 
+            int tick = 0;
             while (!ct.IsCancellationRequested && IsRunning)
             {
-                await Task.Delay(2500, ct);
+                await Task.Delay(4000, ct);
                 if (ct.IsCancellationRequested || !IsRunning)
                 {
                     break;
                 }
 
-                var helloResult = await _sensorClient.GetHelloAsync(baseUrl, token, ct);
-                if (helloResult.IsSuccess)
+                await RefreshControlsIfChangedOnDiskAsync();
+
+                if (connected)
                 {
-                    await RefreshSensorTelemetryAsync(baseUrl, token, helloResult.Value, isInitialHandshake: false, ct);
+                    tick++;
+                    var helloResult = await _sensorClient.GetHelloAsync(baseUrl, token, ct);
+                    if (helloResult.IsSuccess)
+                    {
+                        await RefreshSensorTelemetryAsync(baseUrl, token, helloResult.Value, isInitialHandshake: false, includeSceneQuery: (tick % 2) == 0, ct);
+                    }
                 }
             }
         }, ct);
@@ -1167,12 +1391,14 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         string token,
         VisionHelloDto hello,
         bool isInitialHandshake,
+        bool includeSceneQuery,
         CancellationToken ct)
     {
         var capResult = await _sensorClient.GetCapabilitiesAsync(baseUrl, token, ct);
-        var sceneResult = await _sensorClient.GetSceneInfoAsync(baseUrl, token, ct);
+        var sceneResult = includeSceneQuery
+            ? await _sensorClient.GetSceneInfoAsync(baseUrl, token, ct)
+            : Primitives.Result.Fail<VisionSceneInfoDto, VisionError>(new VisionError("SKIPPED", "Skipped", string.Empty));
 
-        string capsText = "Tier 2 SensorBridge attivo";
         bool isolated = _isVirtualMouseIsolated;
         List<string> capsList = new();
 
@@ -1180,8 +1406,6 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         {
             var c = capResult.Value;
             capsList = c.Capabilities.ToList();
-            capsText = capsList.Count > 0 ? string.Join(" • ", capsList) : "screenshot";
-
             if (!string.IsNullOrEmpty(c.PointerMethod))
             {
                 if (c.PointerMethod.Contains("[ISOLATED]", StringComparison.OrdinalIgnoreCase))
@@ -1195,41 +1419,51 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             }
         }
 
-        if (hello.ScreenWidth > 0 && hello.ScreenHeight > 0)
+        int desiredInternalW = _selectedInternalResolution.Width;
+        int desiredInternalH = _selectedInternalResolution.Height;
+        bool needsSensorResolutionSync =
+            hello.ScreenWidth <= 0 ||
+            hello.ScreenHeight <= 0 ||
+            Math.Abs(hello.ScreenWidth - desiredInternalW) > 2 ||
+            Math.Abs(hello.ScreenHeight - desiredInternalH) > 2;
+
+        if (!needsSensorResolutionSync)
         {
-            _targetInternalWidth = hello.ScreenWidth;
-            _targetInternalHeight = hello.ScreenHeight;
+            _lastSyncedSensorWidth = hello.ScreenWidth;
+            _lastSyncedSensorHeight = hello.ScreenHeight;
         }
 
         string sceneBadge = _activeSceneBadge;
         if (sceneResult.IsSuccess && !string.IsNullOrWhiteSpace(sceneResult.Value.ActiveSceneName))
         {
-            sceneBadge = $"Scena: {sceneResult.Value.ActiveSceneName} ({sceneResult.Value.RootCount} root)";
+            sceneBadge = sceneResult.Value.ActiveSceneName;
         }
 
         string engineDesc = string.IsNullOrWhiteSpace(hello.EngineName)
-            ? "Sensor"
-            : $"{hello.EngineName} {hello.EngineVariant} {hello.EngineVersion}".Trim();
+            ? "Sensore"
+            : $"{hello.EngineName} {hello.EngineVariant}".Trim();
 
         void UpdateUi()
         {
             _activeCapabilities = capsList;
-            VisionStatusText = $"Tier 2 Connesso • {engineDesc} ({hello.ScreenWidth}×{hello.ScreenHeight})";
-            VisionCapabilitiesText = capsText;
+            VisionStatusText = $"{engineDesc} · {hello.ScreenWidth}×{hello.ScreenHeight}";
             IsSensorConnected = true;
             IsVirtualMouseIsolated = isolated;
             ActiveSceneBadge = sceneBadge;
-            UpdateViewportBadge(hello.ScreenWidth, hello.ScreenHeight);
 
             if (isInitialHandshake)
             {
-                ViewportPresetChanged?.Invoke();
-                AddLog($"[SensorBridge] Handshake v{hello.ProtocolVersion} riuscito! Engine: {engineDesc}");
-                AddLog($"[SensorBridge] Capabilities: {capsText}");
+                SessionStateChanged?.Invoke();
+                AddLog($"[SensorBridge] Connesso ({engineDesc} {hello.EngineVersion})");
+
+                if (needsSensorResolutionSync)
+                {
+                    ScheduleDebouncedSensorResize(desiredInternalW, desiredInternalH, delayMs: 80);
+                }
             }
         }
 
-        if (Application.Current?.Dispatcher != null)
+        if (Application.Current?.Dispatcher != null && !Application.Current.Dispatcher.CheckAccess())
         {
             Application.Current.Dispatcher.Invoke(UpdateUi);
         }
@@ -1260,59 +1494,9 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         return bitmap;
     }
 
-    private static RenderTargetBitmap DrawUiOverlay(BitmapSource baseImage, IReadOnlyList<VisionUiElementDto> elements)
-    {
-        var dv = new DrawingVisual();
-        using (var dc = dv.RenderOpen())
-        {
-            dc.DrawImage(baseImage, new Rect(0, 0, baseImage.PixelWidth, baseImage.PixelHeight));
-
-            var pen = new Pen(new SolidColorBrush(Color.FromRgb(56, 189, 248)), 2);
-            var fillBrush = new SolidColorBrush(Color.FromArgb(35, 56, 189, 248));
-            var font = new Typeface("Segoe UI");
-
-            foreach (var elem in elements)
-            {
-                if (!elem.Visible)
-                {
-                    continue;
-                }
-
-                var rect = new Rect(elem.PixelRect.X, elem.PixelRect.Y, elem.PixelRect.Width, elem.PixelRect.Height);
-                dc.DrawRectangle(fillBrush, pen, rect);
-
-                string label = $"{elem.Type}: {(string.IsNullOrEmpty(elem.Text) ? elem.Id : elem.Text)}";
-                if (label.Length > 28)
-                {
-                    label = string.Concat(label.AsSpan(0, 28), "...");
-                }
-
-                var formattedText = new FormattedText(
-                    label,
-                    CultureInfo.InvariantCulture,
-                    FlowDirection.LeftToRight,
-                    font,
-                    12,
-                    Brushes.Yellow,
-                    1.0);
-
-                dc.DrawRectangle(
-                    new SolidColorBrush(Color.FromArgb(190, 0, 0, 0)),
-                    null,
-                    new Rect(rect.X, Math.Max(0, rect.Y - 18), formattedText.Width + 6, 18));
-                dc.DrawText(formattedText, new Point(rect.X + 3, Math.Max(0, rect.Y - 18)));
-            }
-        }
-
-        var rtb = new RenderTargetBitmap(baseImage.PixelWidth, baseImage.PixelHeight, baseImage.DpiX, baseImage.DpiY, PixelFormats.Pbgra32);
-        rtb.Render(dv);
-        rtb.Freeze();
-        return rtb;
-    }
-
     private void OnControllerStatusChanged(string status)
     {
-        if (Application.Current?.Dispatcher != null)
+        if (Application.Current?.Dispatcher != null && !Application.Current.Dispatcher.CheckAccess())
         {
             Application.Current.Dispatcher.Invoke(() => StatusText = status);
         }
@@ -1332,15 +1516,15 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         void HandleExit()
         {
             IsRunning = false;
-            EmbeddingMode = "Nessuno";
-            VisionStatusText = "Inattivo (Processo terminato)";
-            ActiveSceneBadge = "Scena: -";
+            EmbeddingMode = "Inattivo";
+            VisionStatusText = "Inattivo";
+            ActiveSceneBadge = string.Empty;
             IsSensorConnected = false;
             IsVirtualMouseIsolated = false;
             _activeCapabilities.Clear();
         }
 
-        if (Application.Current?.Dispatcher != null)
+        if (Application.Current?.Dispatcher != null && !Application.Current.Dispatcher.CheckAccess())
         {
             Application.Current.Dispatcher.Invoke(HandleExit);
         }
@@ -1391,22 +1575,359 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         }
     }
 
+    public async Task<byte[]> CaptureLiveFrameBytesAsync(CancellationToken ct = default)
+    {
+        if (!IsRunning)
+        {
+            return Array.Empty<byte>();
+        }
+
+        string? baseUrl = _controller.ActiveSensorBaseUrl;
+        string? token = _controller.ActiveSensorToken;
+        if (IsSensorConnected && !string.IsNullOrEmpty(baseUrl) && !string.IsNullOrEmpty(token))
+        {
+            var shot = await _sensorClient.CaptureScreenshotAsync(baseUrl, token, ct).ConfigureAwait(false);
+            if (shot.IsSuccess && shot.Value.PngBytes.Length > 0)
+            {
+                _ringBuffer?.RecordFrame(shot.Value.PngBytes);
+                return shot.Value.PngBytes;
+            }
+        }
+
+        byte[] ext = await Task.Run(() => _controller.CaptureExternalScreenshot(), ct).ConfigureAwait(false);
+        if (ext.Length > 0)
+        {
+            _ringBuffer?.RecordFrame(ext);
+        }
+
+        return ext;
+    }
+
+    public async Task<HumanTaskResult> ExecuteHumanTaskAsync(HumanTaskRequest request, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+
+        if (IsVirtualMouseIsolated)
+        {
+            await SetInputIsolationAsync(false).ConfigureAwait(false);
+        }
+
+        var tcs = new TaskCompletionSource<(HumanTaskOutcomeStatus Status, string? Notes, List<byte[]> Screenshots)>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+
+        void ActivateSidePanelRequest()
+        {
+            CancelActiveHumanTask(HumanTaskOutcomeStatus.Cancelled);
+            _humanTaskEvidence.Clear();
+            _humanTaskAutoCaptureOnComplete = request.AutoCaptureOnComplete;
+            _humanTaskTcs = tcs;
+
+            HumanTaskTitle = string.IsNullOrWhiteSpace(request.Title) ? "Verifica richiesta" : request.Title.Trim();
+            HumanTaskInstructions = request.Instructions ?? string.Empty;
+            HumanTaskChecklistText = request.Checklist != null && request.Checklist.Count > 0
+                ? string.Join("\n", request.Checklist.Select(c => "· " + c))
+                : string.Empty;
+            FeedbackConfirmationText = string.Empty;
+            OnPropertyChanged(nameof(AttachedFramesSummary));
+            OnPropertyChanged(nameof(HasAttachedFrames));
+
+            IsSidebarVisible = true;
+            SelectedSidebarTabIndex = 0;
+            IsHumanTaskActive = true;
+            StatusText = $"In attesa di riscontro · {HumanTaskTitle}";
+            AddLog($"[Sessione] Richiesta: {HumanTaskTitle}");
+        }
+
+        if (Application.Current?.Dispatcher != null && !Application.Current.Dispatcher.CheckAccess())
+        {
+            Application.Current.Dispatcher.Invoke(ActivateSidePanelRequest);
+        }
+        else
+        {
+            ActivateSidePanelRequest();
+        }
+
+        int timeoutSec = Math.Clamp(request.TimeoutSeconds <= 0 ? 300 : request.TimeoutSeconds, 10, 1800);
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(timeoutSec));
+
+        try
+        {
+            using var reg = timeoutCts.Token.Register(() =>
+            {
+                string? draftNotes = string.IsNullOrWhiteSpace(_humanTaskNotes) ? null : _humanTaskNotes.Trim();
+                tcs.TrySetResult((HumanTaskOutcomeStatus.TimedOut, draftNotes, new List<byte[]>(_humanTaskEvidence)));
+            });
+
+            var (status, notes, screenshots) = await tcs.Task.ConfigureAwait(false);
+            var tier = IsSensorConnected ? VisionTier.SensorBridge : (IsRunning ? VisionTier.BaseWindow : VisionTier.None);
+            return new HumanTaskResult(status, notes, screenshots, tier, sw.ElapsedMilliseconds);
+        }
+        finally
+        {
+            void ClearActiveRequest()
+            {
+                if (ReferenceEquals(_humanTaskTcs, tcs))
+                {
+                    _humanTaskTcs = null;
+                    IsHumanTaskActive = false;
+                }
+            }
+
+            if (Application.Current?.Dispatcher != null && !Application.Current.Dispatcher.CheckAccess())
+            {
+                Application.Current.Dispatcher.Invoke(ClearActiveRequest);
+            }
+            else
+            {
+                ClearActiveRequest();
+            }
+        }
+    }
+
+    public async Task CaptureHumanEvidenceSnapshotAsync()
+    {
+        byte[] bytes = await CaptureLiveFrameBytesAsync().ConfigureAwait(true);
+        if (bytes.Length == 0)
+        {
+            StatusText = "Impossibile acquisire il frame";
+            return;
+        }
+
+        _humanTaskEvidence.Add(bytes);
+        OnPropertyChanged(nameof(AttachedFramesSummary));
+        OnPropertyChanged(nameof(HasAttachedFrames));
+        string? saved = TrySaveSnapshotToTargetFolder(bytes, "evidence");
+        ApplyCapturedFrame(bytes, PurePngDecoder.IsUniformColor(bytes), saved);
+        RequestFocusFeedbackInput?.Invoke();
+    }
+
+    public async Task SaveStandaloneNoteAsync()
+    {
+        string noteText = (HumanTaskNotes ?? string.Empty).Trim();
+        string? savedFramePath = null;
+
+        if (IsRunning)
+        {
+            byte[] bytes = await CaptureLiveFrameBytesAsync().ConfigureAwait(true);
+            if (bytes.Length > 0)
+            {
+                savedFramePath = TrySaveSnapshotToTargetFolder(bytes, "feedback");
+                ApplyCapturedFrame(bytes, PurePngDecoder.IsUniformColor(bytes), savedFramePath);
+            }
+        }
+
+        if (!string.IsNullOrEmpty(noteText))
+        {
+            try
+            {
+                string dir = VisionConfigPaths.ResolveScreenshotsDirectory(string.IsNullOrWhiteSpace(TargetName) ? "Session" : TargetName);
+                Directory.CreateDirectory(dir);
+                string noteFile = Path.Combine(dir, "latest_user_feedback.txt");
+                string header = $"[{DateTimeOffset.Now:yyyy-MM-dd HH:mm:ss}] Target: {TargetName}" +
+                                (savedFramePath != null ? $" | Frame: {savedFramePath}" : string.Empty);
+                File.AppendAllText(noteFile, header + Environment.NewLine + noteText + Environment.NewLine + Environment.NewLine);
+            }
+            catch
+            {
+            }
+
+            AddLog($"[Nota utente] {noteText}");
+        }
+
+        HumanTaskNotes = string.Empty;
+        _humanTaskEvidence.Clear();
+        OnPropertyChanged(nameof(AttachedFramesSummary));
+        OnPropertyChanged(nameof(HasAttachedFrames));
+        FeedbackConfirmationText = savedFramePath != null ? "Nota e frame salvati per l'agente" : "Nota salvata";
+        StatusText = FeedbackConfirmationText;
+    }
+
+    public async Task SubmitFeedbackShortcutAsync()
+    {
+        if (IsHumanTaskActive)
+        {
+            await FinishHumanTaskAsync(HumanTaskOutcomeStatus.Completed);
+        }
+        else if (CanSaveStandaloneNote)
+        {
+            await SaveStandaloneNoteAsync();
+        }
+    }
+
+    private async Task FinishHumanTaskAsync(HumanTaskOutcomeStatus outcome)
+    {
+        var activeTcs = _humanTaskTcs;
+        if (activeTcs == null)
+        {
+            IsHumanTaskActive = false;
+            return;
+        }
+
+        if ((_humanTaskAutoCaptureOnComplete || _humanTaskEvidence.Count == 0) && IsRunning)
+        {
+            byte[] finalShot = await CaptureLiveFrameBytesAsync().ConfigureAwait(true);
+            if (finalShot.Length > 0)
+            {
+                _humanTaskEvidence.Add(finalShot);
+                ApplyCapturedFrame(finalShot, PurePngDecoder.IsUniformColor(finalShot));
+            }
+        }
+
+        string? notes = string.IsNullOrWhiteSpace(HumanTaskNotes) ? null : HumanTaskNotes.Trim();
+        var collected = new List<byte[]>(_humanTaskEvidence);
+        _humanTaskTcs = null;
+        IsHumanTaskActive = false;
+        HumanTaskNotes = string.Empty;
+        _humanTaskEvidence.Clear();
+        OnPropertyChanged(nameof(AttachedFramesSummary));
+        OnPropertyChanged(nameof(HasAttachedFrames));
+
+        FeedbackConfirmationText = outcome == HumanTaskOutcomeStatus.Completed
+            ? "Risposta inviata all'agente"
+            : "Segnalazione inviata all'agente";
+        StatusText = FeedbackConfirmationText;
+        AddLog($"[Sessione] Risposta inviata ({outcome}){(notes != null ? $": {notes}" : string.Empty)}");
+
+        activeTcs.TrySetResult((outcome, notes, collected));
+    }
+
+    private void CancelActiveHumanTask(HumanTaskOutcomeStatus reason)
+    {
+        var existing = _humanTaskTcs;
+        if (existing != null)
+        {
+            string? draft = string.IsNullOrWhiteSpace(_humanTaskNotes) ? null : _humanTaskNotes.Trim();
+            _humanTaskTcs = null;
+            IsHumanTaskActive = false;
+            existing.TrySetResult((reason, draft, new List<byte[]>(_humanTaskEvidence)));
+        }
+    }
+
+    public async Task<ClipCaptureResult?> CaptureClipDataAsync(ClipCaptureRequest request, CancellationToken ct = default)
+    {
+        if (!IsRunning)
+        {
+            return null;
+        }
+
+        int frameCount = Math.Clamp(request.FrameCount <= 0 ? 6 : request.FrameCount, 2, 9);
+        int durationMs = Math.Clamp(request.DurationMs <= 0 ? 3000 : request.DurationMs, 400, 10000);
+        IReadOnlyList<ClipFrameEntry> frames = Array.Empty<ClipFrameEntry>();
+
+        if (request.Mode == ClipCaptureMode.RecentHistory && _ringBuffer != null)
+        {
+            frames = _ringBuffer.SampleRecentFrames(durationMs, frameCount);
+        }
+
+        if (frames.Count < 2)
+        {
+            var liveFrames = new List<ClipFrameEntry>(frameCount);
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            int stepDelay = Math.Max(80, durationMs / Math.Max(1, frameCount - 1));
+
+            for (int i = 0; i < frameCount && !ct.IsCancellationRequested; i++)
+            {
+                if (i > 0)
+                {
+                    await Task.Delay(stepDelay, ct).ConfigureAwait(false);
+                }
+
+                byte[] png = await CaptureLiveFrameBytesAsync(ct).ConfigureAwait(false);
+                if (png.Length > 0)
+                {
+                    long ms = sw.ElapsedMilliseconds;
+                    string label = string.Create(CultureInfo.InvariantCulture, $"#{i + 1} +{ms / 1000.0:0.0}S");
+                    liveFrames.Add(new ClipFrameEntry(png, ms, label));
+                }
+            }
+
+            frames = liveFrames;
+        }
+
+        if (frames.Count == 0)
+        {
+            return null;
+        }
+
+        int cols = frames.Count <= 4 ? 2 : 3;
+        var labeled = frames.Select(f => (f.PngBytes, f.Label)).ToList();
+        byte[] sheetPng = PurePngContactSheetBuilder.BuildContactSheet(labeled, out int sheetW, out int sheetH, maxTileWidth: 480, columns: cols);
+        if (sheetPng.Length == 0)
+        {
+            return null;
+        }
+
+        long spanMs = frames.Count >= 2 ? Math.Abs(frames[^1].OffsetMs - frames[0].OffsetMs) : 0;
+        var tier = IsSensorConnected ? VisionTier.SensorBridge : VisionTier.BaseWindow;
+        return new ClipCaptureResult(sheetPng, frames, cols, sheetW, sheetH, tier, spanMs);
+    }
+
+    public async Task CaptureRecentClipPreviewAsync()
+    {
+        if (!IsRunning)
+        {
+            return;
+        }
+
+        var clip = await CaptureClipDataAsync(new ClipCaptureRequest(ClipCaptureMode.RecentHistory, DurationMs: 3000, FrameCount: 6));
+        if (clip != null && clip.ContactSheetPng.Length > 0)
+        {
+            string? savedPath = TrySaveSnapshotToTargetFolder(clip.ContactSheetPng, "clip");
+            var bmp = LoadBitmapFromBytes(clip.ContactSheetPng);
+            ScreenshotImage = bmp;
+            HasScreenshot = true;
+            string suffix = savedPath != null ? $" · {Path.GetFileName(savedPath)}" : string.Empty;
+            LastCaptureCaption = $"Sequenza {clip.Frames.Count} frame ({clip.SpanMs / 1000.0:F1}s){suffix}";
+            StatusText = LastCaptureCaption;
+        }
+        else
+        {
+            StatusText = "Impossibile generare la sequenza";
+        }
+    }
+
     public void ClearLogs()
     {
-        LogEntries.Clear();
-        _allStructuredLogs.Clear();
-        FilteredLogEntries.Clear();
+        void ClearCore()
+        {
+            LogEntries.Clear();
+            _allStructuredLogs.Clear();
+            FilteredLogEntries.Clear();
+        }
+
+        if (Application.Current?.Dispatcher != null && !Application.Current.Dispatcher.CheckAccess())
+        {
+            Application.Current.Dispatcher.Invoke(ClearCore);
+        }
+        else
+        {
+            ClearCore();
+        }
     }
 
     public void RebuildFilteredLogs()
     {
-        FilteredLogEntries.Clear();
-        foreach (var item in _allStructuredLogs)
+        void RebuildCore()
         {
-            if (item.MatchesFilter(_logSearchText, _onlyWarningsAndErrors))
+            FilteredLogEntries.Clear();
+            foreach (var item in _allStructuredLogs)
             {
-                FilteredLogEntries.Add(item);
+                if (item.MatchesFilter(_logSearchText, _onlyWarningsAndErrors))
+                {
+                    FilteredLogEntries.Add(item);
+                }
             }
+        }
+
+        if (Application.Current?.Dispatcher != null && !Application.Current.Dispatcher.CheckAccess())
+        {
+            Application.Current.Dispatcher.Invoke(RebuildCore);
+        }
+        else
+        {
+            RebuildCore();
         }
     }
 
@@ -1421,11 +1942,11 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             }
 
             Clipboard.SetText(sb.ToString());
-            StatusText = $"Copiate {FilteredLogEntries.Count} righe di log negli appunti.";
+            StatusText = $"Copiate {FilteredLogEntries.Count} righe negli appunti";
         }
         catch (Exception ex)
         {
-            StatusText = $"Impossibile copiare i log: {ex.Message}";
+            StatusText = $"Errore copia: {ex.Message}";
         }
     }
 
@@ -1437,6 +1958,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public void Dispose()
     {
         StopSensorMonitoring();
+        CancelSensorResizeDebounce();
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;

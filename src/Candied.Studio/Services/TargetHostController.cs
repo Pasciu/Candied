@@ -1,10 +1,12 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Candied.Primitives;
@@ -18,18 +20,20 @@ namespace Candied.Studio.Services;
 
 internal sealed class TargetHostController : ITargetHostController
 {
-    public const int DefaultTargetWidth = 1280;
-    public const int DefaultTargetHeight = 720;
+    public const int DefaultTargetWidth = 1920;
+    public const int DefaultTargetHeight = 1080;
 
     private readonly IWindowsJobObject _jobObject;
     private readonly IWindowLocator _locator;
     private readonly IWindowEmbedder _embedder;
 
     private Process? _process;
+    private ViewportShimSession? _shimSession;
     private WindowLaunchSpec? _activeSpec;
     private CancellationTokenSource? _logCts;
     private CancellationTokenSource? _boundsCts;
     private volatile bool _isStopping;
+    private volatile bool _isUserResizing;
     private bool _isDisposed;
     private IntPtr _containerHwnd = IntPtr.Zero;
     private int _lastPanelWidth;
@@ -42,9 +46,17 @@ internal sealed class TargetHostController : ITargetHostController
     public string? CurrentRunnerPath => _activeSpec?.RunnerPath;
     public string? CurrentTargetName => _activeSpec?.TargetName;
     public bool IsRunning => _process != null && !_process.HasExited;
+    public bool IsVirtualViewportActive => _shimSession is { IsDxgiHooked: true };
+
+    public bool IsUserResizing
+    {
+        get => _isUserResizing;
+        set => _isUserResizing = value;
+    }
+
     public int? ActiveTargetProcessId => _process != null && !_process.HasExited ? _process.Id : null;
     public IntPtr EmbeddedTargetHwnd { get; private set; } = IntPtr.Zero;
-    public string EmbeddingMode { get; private set; } = "Nessuno";
+    public string EmbeddingMode { get; private set; } = "Inattivo";
     public int? ActiveSensorPort { get; private set; }
     public string? ActiveSensorToken { get; private set; }
     public string? ActiveSensorBaseUrl => ActiveSensorPort.HasValue ? $"http://127.0.0.1:{ActiveSensorPort.Value}" : null;
@@ -96,10 +108,7 @@ internal sealed class TargetHostController : ITargetHostController
     {
         ArgumentNullException.ThrowIfNull(spec);
         _activeSpec = spec;
-        string modeDesc = string.IsNullOrWhiteSpace(spec.RunnerPath)
-            ? "Eseguibile diretto"
-            : $"Runner: {Path.GetFileName(spec.RunnerPath)}";
-        StatusChanged?.Invoke($"Target selezionato: {spec.TargetName} ({modeDesc})");
+        StatusChanged?.Invoke($"Pronto · {spec.TargetName}");
     }
 
     public async Task<bool> LaunchAsync(
@@ -110,19 +119,19 @@ internal sealed class TargetHostController : ITargetHostController
     {
         if (_activeSpec == null)
         {
-            StatusChanged?.Invoke("Nessun target selezionato.");
+            StatusChanged?.Invoke("Seleziona un eseguibile per avviare.");
             return false;
         }
 
         if (IsRunning)
         {
-            StatusChanged?.Invoke("Il target è già in esecuzione.");
+            StatusChanged?.Invoke($"In esecuzione · {_activeSpec.TargetName}");
             return false;
         }
 
         if (containerHwnd == IntPtr.Zero)
         {
-            StatusChanged?.Invoke("Handle del contenitore non valido (HWND nullo).");
+            StatusChanged?.Invoke("Contenitore finestra non inizializzato.");
             return false;
         }
 
@@ -132,32 +141,27 @@ internal sealed class TargetHostController : ITargetHostController
 
         if (!File.Exists(exeToLaunch))
         {
-            StatusChanged?.Invoke($"Eseguibile non trovato: {exeToLaunch}");
+            StatusChanged?.Invoke($"File non trovato: {exeToLaunch}");
             return false;
         }
 
         _isStopping = false;
         _containerHwnd = containerHwnd;
-        _lastPanelWidth = containerPixelWidth;
-        _lastPanelHeight = containerPixelHeight;
 
-        int launchW = DefaultTargetWidth;
-        int launchH = DefaultTargetHeight;
-        if (containerPixelWidth >= 320 && containerPixelHeight >= 240)
-        {
-            var (_, _, fitW, fitH) = ViewportCalculator.CalculateLetterbox(
-                containerPixelWidth,
-                containerPixelHeight,
-                ViewportCalculator.ReferenceDesignWidth,
-                ViewportCalculator.ReferenceDesignHeight);
-            launchW = Math.Max(320, fitW);
-            launchH = Math.Max(240, fitH);
-        }
+        var (exactW, exactH) = ResolveContainerClientPixels(containerHwnd, containerPixelWidth, containerPixelHeight);
+        _lastPanelWidth = exactW;
+        _lastPanelHeight = exactH;
 
-        _lastTargetWidth = launchW;
-        _lastTargetHeight = launchH;
+        int virtualW = _lastTargetWidth >= 320
+            ? (_lastTargetWidth & ~1)
+            : (_activeSpec.TargetWidth >= 320 ? (_activeSpec.TargetWidth & ~1) : DefaultTargetWidth);
+        int virtualH = _lastTargetHeight >= 180
+            ? (_lastTargetHeight & ~1)
+            : (_activeSpec.TargetHeight >= 180 ? (_activeSpec.TargetHeight & ~1) : DefaultTargetHeight);
+        _lastTargetWidth = virtualW;
+        _lastTargetHeight = virtualH;
 
-        string args = WindowLaunchProfileBuilder.BuildEffectiveArguments(_activeSpec, containerHwnd, launchW, launchH);
+        string args = WindowLaunchProfileBuilder.BuildEffectiveArguments(_activeSpec, containerHwnd, virtualW, virtualH);
 
         int port = GetAvailableTcpPort();
         string token = RandomNumberGenerator.GetHexString(32, lowercase: true);
@@ -165,125 +169,146 @@ internal sealed class TargetHostController : ITargetHostController
         ActiveSensorToken = token;
 
         StatusChanged?.Invoke($"Avvio di {_activeSpec.TargetName}...");
-        LogReceived?.Invoke($"[Host] Avvio processo: {exeToLaunch} {args}".Trim());
-        LogReceived?.Invoke($"[Host] Canale SensorBridge in ascolto su 127.0.0.1:{port} (Tier 1 BaseWindow subito disponibile)");
+        LogReceived?.Invoke($"[Host] Avvio ({virtualW}×{virtualH}): {exeToLaunch} {args}".Trim());
+        LogReceived?.Invoke($"[Host] Canale sensore su 127.0.0.1:{port}");
 
-        var psi = new ProcessStartInfo
+        string workingDir = _activeSpec.WorkingDirectory ?? Path.GetDirectoryName(exeToLaunch) ?? Directory.GetCurrentDirectory();
+        var extraEnv = new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            FileName = exeToLaunch,
-            Arguments = args,
-            WorkingDirectory = _activeSpec.WorkingDirectory ?? Path.GetDirectoryName(exeToLaunch) ?? Directory.GetCurrentDirectory(),
-            UseShellExecute = false
+            ["CANDIED_PORT"] = port.ToString(CultureInfo.InvariantCulture),
+            ["CANDIED_TOKEN"] = token
         };
-        psi.Environment["CANDIED_PORT"] = port.ToString(CultureInfo.InvariantCulture);
-        psi.Environment["CANDIED_TOKEN"] = token;
+
+        string? logPath = _activeSpec.LogFilePath;
+        DateTime? preLaunchLogWriteUtc = (!string.IsNullOrWhiteSpace(logPath) && File.Exists(logPath))
+            ? File.GetLastWriteTimeUtc(logPath)
+            : null;
+        long preLaunchLogLength = (!string.IsNullOrWhiteSpace(logPath) && File.Exists(logPath))
+            ? new FileInfo(logPath).Length
+            : -1;
 
         try
         {
-            _process = Process.Start(psi);
-            if (_process == null)
+            DisposeShimSession();
+            var launchRes = Win32ProcessLauncher.LaunchWithVirtualViewport(
+                exeToLaunch,
+                args,
+                workingDir,
+                extraEnv,
+                _jobObject,
+                virtualW,
+                virtualH,
+                msg => LogReceived?.Invoke(msg));
+
+            if (launchRes.Process == null)
             {
-                StatusChanged?.Invoke("Errore: Process.Start ha restituito null.");
+                StatusChanged?.Invoke("Impossibile avviare il processo.");
+                if (!string.IsNullOrWhiteSpace(launchRes.ErrorMessage))
+                {
+                    LogReceived?.Invoke($"[Host] {launchRes.ErrorMessage}");
+                }
                 return false;
             }
 
-            _jobObject.AssignProcess(_process);
+            _process = launchRes.Process;
+            _shimSession = launchRes.ShimSession;
             _process.EnableRaisingEvents = true;
             _process.Exited += OnProcessExited;
 
-            IntPtr childHwnd = IntPtr.Zero;
+            StartLogMonitoring(logPath, preLaunchLogWriteUtc, preLaunchLogLength);
 
-            if (_activeSpec.SupportsParentHwndFlag)
+            if (launchRes.ShimInjected)
             {
-                var pollStopwatch = Stopwatch.StartNew();
-                while (pollStopwatch.ElapsedMilliseconds < 10000 && !ct.IsCancellationRequested)
-                {
-                    if (_process.HasExited)
-                    {
-                        break;
-                    }
-
-                    childHwnd = _locator.FindChildWindow(containerHwnd, _activeSpec.WindowClassHint);
-                    if (childHwnd != IntPtr.Zero)
-                    {
-                        break;
-                    }
-
-                    await Task.Delay(200, ct).ConfigureAwait(false);
-                }
+                LogReceived?.Invoke($"[Host] Viewport virtuale iniettato ({virtualW}×{virtualH}).");
             }
 
-            if (childHwnd != IntPtr.Zero)
+            bool hasHint = !string.IsNullOrWhiteSpace(_activeSpec.WindowClassHint);
+            IntPtr discoveredHwnd = IntPtr.Zero;
+            bool isNativeChild = false;
+
+            var discoveryStopwatch = Stopwatch.StartNew();
+            while (discoveryStopwatch.ElapsedMilliseconds < 20000 && !ct.IsCancellationRequested)
             {
-                _ = _embedder.EmbedWindow(childHwnd, containerHwnd, containerPixelWidth, containerPixelHeight);
-                EmbeddedTargetHwnd = childHwnd;
-                EmbeddingMode = "Direct (-parentHWND)";
-                StatusChanged?.Invoke($"Finestra incorporata (Diretto, HWND: {childHwnd})");
-                LogReceived?.Invoke($"[Host] Embedding riuscito via -parentHWND su HWND {childHwnd}");
+                if (_process.HasExited)
+                {
+                    break;
+                }
+
+                IntPtr childMatch = _locator.FindChildWindow(containerHwnd, _activeSpec.WindowClassHint, strictHintMatch: hasHint);
+                if (childMatch != IntPtr.Zero)
+                {
+                    discoveredHwnd = childMatch;
+                    isNativeChild = true;
+                    break;
+                }
+
+                IntPtr dxgiMatch = ResolveUsableDxgiWindow(containerHwnd);
+                if (dxgiMatch != IntPtr.Zero)
+                {
+                    discoveredHwnd = dxgiMatch;
+                    isNativeChild = Win32Native.GetParent(dxgiMatch) == containerHwnd;
+                    break;
+                }
+
+                bool strictHint = hasHint && discoveryStopwatch.ElapsedMilliseconds < 14000;
+                IntPtr procMatch = _locator.FindWindowForProcessTree(_process.Id, _activeSpec.WindowClassHint, strictHintMatch: strictHint);
+                if (procMatch != IntPtr.Zero)
+                {
+                    discoveredHwnd = procMatch;
+                    isNativeChild = Win32Native.GetParent(procMatch) == containerHwnd;
+                    break;
+                }
+
+                if (discoveryStopwatch.ElapsedMilliseconds >= 2000 && discoveryStopwatch.ElapsedMilliseconds < 2200)
+                {
+                    StatusChanged?.Invoke($"Collegamento finestra di {_activeSpec.TargetName}...");
+                }
+
+                await Task.Delay(150, ct).ConfigureAwait(false);
+            }
+
+            var (curW, curH) = ResolveContainerClientPixels(containerHwnd, exactW, exactH);
+
+            if (discoveredHwnd != IntPtr.Zero)
+            {
+                _shimSession?.UpdateTargetHwnd(discoveredHwnd);
+                bool embedded = _embedder.EmbedWindow(discoveredHwnd, containerHwnd, curW, curH);
+                if (!isNativeChild && !embedded)
+                {
+                    StatusChanged?.Invoke("Impossibile incorporare la finestra del processo.");
+                    LogReceived?.Invoke("[Host] Errore: SetParent non riuscito.");
+                    return false;
+                }
+
+                EmbeddedTargetHwnd = discoveredHwnd;
+                EmbeddingMode = _shimSession?.IsDxgiHooked == true
+                    ? $"GPU {virtualW}×{virtualH}"
+                    : (launchRes.ShimInjected
+                        ? (isNativeChild ? "Nativo (GPU)" : "Incorporato (GPU)")
+                        : (isNativeChild ? "Nativo" : "Incorporato"));
+                StatusChanged?.Invoke($"In esecuzione · {_activeSpec.TargetName}");
+                LogReceived?.Invoke(isNativeChild
+                    ? $"[Host] Finestra collegata in modalità nativa (HWND {discoveredHwnd})."
+                    : $"[Host] Finestra incorporata (HWND {discoveredHwnd}).");
             }
             else
             {
-                StatusChanged?.Invoke("Ricerca finestra processo e incorporamento Win32 (SetParent)...");
-                var fallbackStopwatch = Stopwatch.StartNew();
-                IntPtr topHwnd = IntPtr.Zero;
-
-                while (fallbackStopwatch.ElapsedMilliseconds < 15000 && !ct.IsCancellationRequested)
-                {
-                    if (_process.HasExited)
-                    {
-                        break;
-                    }
-
-                    topHwnd = _locator.FindChildWindow(containerHwnd, _activeSpec.WindowClassHint);
-                    if (topHwnd != IntPtr.Zero)
-                    {
-                        break;
-                    }
-
-                    topHwnd = _locator.FindWindowForProcessTree(_process.Id, _activeSpec.WindowClassHint);
-                    if (topHwnd != IntPtr.Zero)
-                    {
-                        break;
-                    }
-
-                    await Task.Delay(250, ct).ConfigureAwait(false);
-                }
-
-                if (topHwnd != IntPtr.Zero)
-                {
-                    bool embedded = _embedder.EmbedWindow(topHwnd, containerHwnd, containerPixelWidth, containerPixelHeight);
-                    if (embedded)
-                    {
-                        EmbeddedTargetHwnd = topHwnd;
-                        EmbeddingMode = "SetParent (Win32)";
-                        StatusChanged?.Invoke($"Finestra incorporata! (SetParent, HWND: {topHwnd})");
-                        LogReceived?.Invoke($"[Host] Finestra {topHwnd} incorporata con SetParent.");
-                    }
-                    else
-                    {
-                        StatusChanged?.Invoke("Errore: impossibile incorporare la finestra con SetParent.");
-                        LogReceived?.Invoke("[Host] Errore: SetParent ha fallito.");
-                        return false;
-                    }
-                }
-                else
-                {
-                    StatusChanged?.Invoke("Errore: nessuna finestra grafica rilevata per il processo avviato.");
-                    LogReceived?.Invoke("[Host] Timeout: nessuna finestra visibile trovata nell'albero di processi.");
-                    return false;
-                }
+                StatusChanged?.Invoke("Nessuna finestra grafica rilevata per il processo.");
+                LogReceived?.Invoke("[Host] Timeout ricerca finestra processo.");
+                return false;
             }
 
-            Resize(containerPixelWidth, containerPixelHeight, ViewportCalculator.ReferenceDesignWidth, ViewportCalculator.ReferenceDesignHeight);
+            var (finalW, finalH) = ResolveContainerClientPixels(containerHwnd, curW, curH);
+            Resize(finalW, finalH);
+            Win32Native.EnsureWindowActiveWithoutStealingCursor(EmbeddedTargetHwnd);
             StartBoundsStabilizationLoop();
-            StartLogMonitoring();
 
             return true;
         }
         catch (Exception ex)
         {
-            StatusChanged?.Invoke($"Errore durante l'avvio: {ex.Message}");
-            LogReceived?.Invoke($"[Host] Errore eccezione: {ex}");
+            StatusChanged?.Invoke($"Errore avvio: {ex.Message}");
+            LogReceived?.Invoke($"[Host] Eccezione avvio: {ex}");
             return false;
         }
     }
@@ -301,15 +326,13 @@ internal sealed class TargetHostController : ITargetHostController
 
         try
         {
-            StatusChanged?.Invoke("Chiusura del target in corso...");
-            LogReceived?.Invoke("[Host] Richiesta chiusura del processo...");
-
+            StatusChanged?.Invoke("Arresto in corso...");
             if (!_process.HasExited)
             {
                 try
                 {
                     _process.CloseMainWindow();
-                    bool exited = _process.WaitForExit(3000);
+                    bool exited = _process.WaitForExit(2500);
                     if (!exited)
                     {
                         _process.Kill(true);
@@ -329,14 +352,15 @@ internal sealed class TargetHostController : ITargetHostController
         }
         finally
         {
+            DisposeShimSession();
             EmbeddedTargetHwnd = IntPtr.Zero;
             _containerHwnd = IntPtr.Zero;
-            EmbeddingMode = "Nessuno";
+            EmbeddingMode = "Inattivo";
             ActiveSensorPort = null;
             ActiveSensorToken = null;
             _process = null;
-            StatusChanged?.Invoke("Target terminato.");
-            LogReceived?.Invoke("[Host] Processo terminato con successo.");
+            StatusChanged?.Invoke("Inattivo");
+            LogReceived?.Invoke("[Host] Processo arrestato.");
         }
 
         await Task.CompletedTask.ConfigureAwait(false);
@@ -349,36 +373,81 @@ internal sealed class TargetHostController : ITargetHostController
         CancellationToken ct = default)
     {
         await StopAsync().ConfigureAwait(false);
-        await Task.Delay(500, ct).ConfigureAwait(false);
+        await Task.Delay(400, ct).ConfigureAwait(false);
         return await LaunchAsync(containerHwnd, containerPixelWidth, containerPixelHeight, ct).ConfigureAwait(false);
+    }
+
+    public void SetInternalResolution(int virtualWidth, int virtualHeight)
+    {
+        if (virtualWidth < 320 || virtualHeight < 180)
+        {
+            return;
+        }
+
+        int evenW = Math.Clamp(virtualWidth & ~1, 320, 2560);
+        int evenH = Math.Clamp(virtualHeight & ~1, 180, 1440);
+        _lastTargetWidth = evenW;
+        _lastTargetHeight = evenH;
+        _shimSession?.UpdateVirtualResolution(evenW, evenH);
+
+        if (_shimSession is { IsDxgiHooked: true })
+        {
+            EmbeddingMode = $"GPU {evenW}×{evenH}";
+        }
     }
 
     public void Resize(int containerPixelWidth, int containerPixelHeight)
     {
-        Resize(containerPixelWidth, containerPixelHeight, DefaultTargetWidth, DefaultTargetHeight);
+        Resize(containerPixelWidth, containerPixelHeight, 0, 0);
     }
 
     public void Resize(int containerPixelWidth, int containerPixelHeight, int targetWidth, int targetHeight)
     {
-        _lastPanelWidth = containerPixelWidth;
-        _lastPanelHeight = containerPixelHeight;
-        _lastTargetWidth = targetWidth > 0 ? targetWidth : containerPixelWidth;
-        _lastTargetHeight = targetHeight > 0 ? targetHeight : containerPixelHeight;
+        int w = Math.Max(1, containerPixelWidth);
+        int h = Math.Max(1, containerPixelHeight);
+        if (_containerHwnd != IntPtr.Zero && Win32Native.GetClientRect(_containerHwnd, out var rect))
+        {
+            int cw = rect.Right - rect.Left;
+            int ch = rect.Bottom - rect.Top;
+            if (cw > 0 && ch > 0)
+            {
+                w = cw;
+                h = ch;
+            }
+        }
+
+        _lastPanelWidth = w;
+        _lastPanelHeight = h;
+
+        if (targetWidth >= 320 && targetHeight >= 180)
+        {
+            SetInternalResolution(targetWidth, targetHeight);
+        }
 
         if (EmbeddedTargetHwnd != IntPtr.Zero)
         {
-            if (targetWidth > 0 && targetHeight > 0)
+            if (_isUserResizing && !IsVirtualViewportActive)
             {
-                var (x, y, w, h) = ViewportCalculator.CalculateLetterbox(containerPixelWidth, containerPixelHeight, targetWidth, targetHeight);
-                _embedder.ResizeEmbeddedWindow(EmbeddedTargetHwnd, x, y, w, h);
+                return;
             }
-            else
+
+            _ = _embedder.ResizeEmbeddedWindow(EmbeddedTargetHwnd, 0, 0, w, h, synchronous: IsVirtualViewportActive);
+        }
+    }
+
+    private static (int width, int height) ResolveContainerClientPixels(IntPtr containerHwnd, int fallbackWidth, int fallbackHeight)
+    {
+        if (containerHwnd != IntPtr.Zero && Win32Native.GetClientRect(containerHwnd, out var rect))
+        {
+            int cw = rect.Right - rect.Left;
+            int ch = rect.Bottom - rect.Top;
+            if (cw > 0 && ch > 0)
             {
-                int w = Math.Max(1, containerPixelWidth);
-                int h = Math.Max(1, containerPixelHeight);
-                _embedder.ResizeEmbeddedWindow(EmbeddedTargetHwnd, 0, 0, w, h);
+                return (cw, ch);
             }
         }
+
+        return (Math.Max(1, fallbackWidth), Math.Max(1, fallbackHeight));
     }
 
     public byte[] CaptureExternalScreenshot()
@@ -386,6 +455,15 @@ internal sealed class TargetHostController : ITargetHostController
         if (EmbeddedTargetHwnd == IntPtr.Zero)
         {
             return Array.Empty<byte>();
+        }
+
+        if (_shimSession is { IsDxgiHooked: true })
+        {
+            byte[] gpuBytes = _shimSession.TryCaptureGpuFramePng(timeoutMs: 220);
+            if (gpuBytes.Length > 0)
+            {
+                return gpuBytes;
+            }
         }
 
         byte[] bytes = Win32Native.CaptureWindowPng(EmbeddedTargetHwnd);
@@ -477,20 +555,61 @@ internal sealed class TargetHostController : ITargetHostController
             };
         }
 
-        Win32Native.GetClientRect(EmbeddedTargetHwnd, out var clientRect);
-        int clientW = Math.Max(1, clientRect.Right - clientRect.Left);
-        int clientH = Math.Max(1, clientRect.Bottom - clientRect.Top);
+        bool useVirtualCoords = _shimSession is { IsShimActive: true, IsDxgiHooked: true, IsSubclassed: true };
+        int clientW;
+        int clientH;
+        if (useVirtualCoords)
+        {
+            clientW = Math.Max(1, TargetWidth);
+            clientH = Math.Max(1, TargetHeight);
+        }
+        else
+        {
+            Win32Native.GetClientRect(EmbeddedTargetHwnd, out var clientRect);
+            clientW = Math.Max(1, clientRect.Right - clientRect.Left);
+            clientH = Math.Max(1, clientRect.Bottom - clientRect.Top);
+        }
 
         int clientX = request.X.HasValue ? Math.Clamp((int)Math.Round(request.X.Value), 0, clientW - 1) : clientW / 2;
         int clientY = request.Y.HasValue ? Math.Clamp((int)Math.Round(request.Y.Value), 0, clientH - 1) : clientH / 2;
 
-        if (action == "move")
+        if (useVirtualCoords)
         {
-            Win32Native.SendMouseMove(EmbeddedTargetHwnd, clientX, clientY);
+            if (action == "move")
+            {
+                Win32Native.SendSyntheticVirtualMouseMove(EmbeddedTargetHwnd, clientX, clientY);
+            }
+            else if (action == "down")
+            {
+                Win32Native.SendSyntheticVirtualMouseButtonState(EmbeddedTargetHwnd, clientX, clientY, request.Button, isDown: true);
+            }
+            else if (action == "up")
+            {
+                Win32Native.SendSyntheticVirtualMouseButtonState(EmbeddedTargetHwnd, clientX, clientY, request.Button, isDown: false);
+            }
+            else if (action != "isolate" && action != "release_isolation")
+            {
+                Win32Native.SendSyntheticVirtualMouseClick(EmbeddedTargetHwnd, clientX, clientY, request.Button, Math.Max(30, request.HoldFrames * 16));
+            }
         }
-        else if (action != "isolate" && action != "release_isolation")
+        else
         {
-            Win32Native.SendMouseClick(EmbeddedTargetHwnd, clientX, clientY, request.Button);
+            if (action == "move")
+            {
+                Win32Native.SendMouseMove(EmbeddedTargetHwnd, clientX, clientY);
+            }
+            else if (action == "down")
+            {
+                Win32Native.SendMouseButtonState(EmbeddedTargetHwnd, clientX, clientY, request.Button, isDown: true);
+            }
+            else if (action == "up")
+            {
+                Win32Native.SendMouseButtonState(EmbeddedTargetHwnd, clientX, clientY, request.Button, isDown: false);
+            }
+            else if (action != "isolate" && action != "release_isolation")
+            {
+                Win32Native.SendMouseClick(EmbeddedTargetHwnd, clientX, clientY, request.Button, Math.Max(30, request.HoldFrames * 16));
+            }
         }
 
         return new VisionInputResponse
@@ -500,7 +619,7 @@ internal sealed class TargetHostController : ITargetHostController
             Action = action,
             HitPointX = clientX,
             HitPointY = clientY,
-            Message = $"[BaseWindow] Win32 mouse '{action}' dispatched at ({clientX}, {clientY})."
+            Message = $"[BaseWindow] Win32 window message '{action}' dispatched at ({clientX}, {clientY}) (physical OS cursor untouched)."
         };
     }
 
@@ -518,8 +637,9 @@ internal sealed class TargetHostController : ITargetHostController
         {
         }
 
+        DisposeShimSession();
         EmbeddedTargetHwnd = IntPtr.Zero;
-        EmbeddingMode = "Nessuno";
+        EmbeddingMode = "Inattivo";
         ActiveSensorPort = null;
         ActiveSensorToken = null;
         _process = null;
@@ -528,22 +648,21 @@ internal sealed class TargetHostController : ITargetHostController
 
         bool isCrash = !_isStopping && exitCode != 0;
         string status = _isStopping
-            ? $"Target arrestato (Codice di uscita: {exitCode})"
+            ? "Arrestato"
             : (isCrash
-                ? $"Target crashato (Codice di uscita: {exitCode})"
-                : $"Target chiuso regolarmente (Codice di uscita: {exitCode})");
+                ? $"Terminato con errore (codice {exitCode})"
+                : "Chiuso");
 
         StatusChanged?.Invoke(status);
-        LogReceived?.Invoke($"[Host] Processo terminato con codice {exitCode}.");
+        LogReceived?.Invoke($"[Host] Processo terminato (codice {exitCode}).");
         ProcessExited?.Invoke(exitCode);
     }
 
-    private void StartLogMonitoring()
+    private void StartLogMonitoring(string? logPath, DateTime? preLaunchLogWriteUtc, long preLaunchLogLength)
     {
         StopLogMonitoring();
 
-        string? logPath = _activeSpec?.LogFilePath;
-        if (string.IsNullOrWhiteSpace(logPath) || !File.Exists(logPath))
+        if (string.IsNullOrWhiteSpace(logPath))
         {
             return;
         }
@@ -551,36 +670,103 @@ internal sealed class TargetHostController : ITargetHostController
         _logCts = new CancellationTokenSource();
         var token = _logCts.Token;
 
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                LogReceived?.Invoke($"[Host] Tailing attivo su {logPath}");
-                using var fs = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                using var reader = new StreamReader(fs);
-                fs.Seek(0, SeekOrigin.End);
+        _ = Task.Run(() => MonitorLogFileAsync(logPath, preLaunchLogWriteUtc, preLaunchLogLength, token), token);
+    }
 
-                while (!token.IsCancellationRequested)
+    internal async Task MonitorLogFileAsync(
+        string logPath,
+        DateTime? preLaunchLogWriteUtc,
+        long preLaunchLogLength,
+        CancellationToken token)
+    {
+        if (string.IsNullOrWhiteSpace(logPath))
+        {
+            return;
+        }
+
+        try
+        {
+            while (!token.IsCancellationRequested && !File.Exists(logPath))
+            {
+                await Task.Delay(150, token).ConfigureAwait(false);
+            }
+
+            if (token.IsCancellationRequested)
+            {
+                return;
+            }
+
+            bool readFromBeginning = !preLaunchLogWriteUtc.HasValue;
+            if (!readFromBeginning && preLaunchLogWriteUtc.HasValue)
+            {
+                var waitSw = Stopwatch.StartNew();
+                while (!token.IsCancellationRequested && waitSw.ElapsedMilliseconds < 3500)
                 {
-                    var line = await reader.ReadLineAsync(token).ConfigureAwait(false);
-                    if (line != null)
+                    if (!File.Exists(logPath))
+                    {
+                        readFromBeginning = true;
+                        break;
+                    }
+
+                    DateTime curWrite = File.GetLastWriteTimeUtc(logPath);
+                    long curLen = new FileInfo(logPath).Length;
+                    if (curWrite > preLaunchLogWriteUtc.Value || curLen < preLaunchLogLength)
+                    {
+                        readFromBeginning = true;
+                        break;
+                    }
+
+                    await Task.Delay(120, token).ConfigureAwait(false);
+                }
+            }
+
+            while (!token.IsCancellationRequested && !File.Exists(logPath))
+            {
+                await Task.Delay(100, token).ConfigureAwait(false);
+            }
+
+            if (token.IsCancellationRequested)
+            {
+                return;
+            }
+
+            using var fs = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(fs, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+
+            if (!readFromBeginning)
+            {
+                fs.Seek(0, SeekOrigin.End);
+            }
+
+            while (!token.IsCancellationRequested)
+            {
+                if (fs.Length < fs.Position)
+                {
+                    fs.Seek(0, SeekOrigin.Begin);
+                    reader.DiscardBufferedData();
+                }
+
+                var line = await reader.ReadLineAsync(token).ConfigureAwait(false);
+                if (line != null)
+                {
+                    if (!string.IsNullOrWhiteSpace(line))
                     {
                         LogReceived?.Invoke(line);
                     }
-                    else
-                    {
-                        await Task.Delay(250, token).ConfigureAwait(false);
-                    }
+                }
+                else
+                {
+                    await Task.Delay(200, token).ConfigureAwait(false);
                 }
             }
-            catch (OperationCanceledException)
-            {
-            }
-            catch (Exception ex)
-            {
-                LogReceived?.Invoke($"[Host] Errore lettura log: {ex.Message}");
-            }
-        }, token);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            LogReceived?.Invoke($"[Host] Errore lettura log: {ex.Message}");
+        }
     }
 
     private void StopLogMonitoring()
@@ -601,19 +787,17 @@ internal sealed class TargetHostController : ITargetHostController
 
         _ = Task.Run(async () =>
         {
-            var sw = Stopwatch.StartNew();
             try
             {
                 while (!token.IsCancellationRequested && IsRunning)
                 {
-                    int delayMs = sw.ElapsedMilliseconds < 20000 ? 250 : 1000;
-                    await Task.Delay(delayMs, token).ConfigureAwait(false);
-                    if (token.IsCancellationRequested || !IsRunning)
+                    await Task.Delay(1200, token).ConfigureAwait(false);
+                    if (token.IsCancellationRequested || !IsRunning || _isUserResizing)
                     {
-                        break;
+                        continue;
                     }
 
-                    EnforceEmbeddedBoundsIfDrifted();
+                    HealChildBoundsIfGameSelfResized();
                 }
             }
             catch (OperationCanceledException)
@@ -625,36 +809,49 @@ internal sealed class TargetHostController : ITargetHostController
         }, token);
     }
 
-    private void EnforceEmbeddedBoundsIfDrifted()
+    private void HealChildBoundsIfGameSelfResized()
     {
         IntPtr child = EmbeddedTargetHwnd;
         IntPtr parent = _containerHwnd;
-        int panelW = _lastPanelWidth;
-        int panelH = _lastPanelHeight;
-
-        if (child == IntPtr.Zero || parent == IntPtr.Zero || panelW <= 0 || panelH <= 0)
+        if (child == IntPtr.Zero || parent == IntPtr.Zero || _isUserResizing)
         {
             return;
         }
 
-        if (Win32Native.GetClientRect(parent, out var parentClient))
+        if (!Win32Native.GetClientRect(parent, out var parentClient))
         {
-            int pcW = parentClient.Right - parentClient.Left;
-            int pcH = parentClient.Bottom - parentClient.Top;
-            if (pcW > 0 && pcH > 0)
-            {
-                panelW = pcW;
-                panelH = pcH;
-                _lastPanelWidth = pcW;
-                _lastPanelHeight = pcH;
-            }
+            return;
         }
 
-        var (targetX, targetY, targetW, targetH) = ViewportCalculator.CalculateLetterbox(
-            panelW,
-            panelH,
-            ViewportCalculator.ReferenceDesignWidth,
-            ViewportCalculator.ReferenceDesignHeight);
+        int targetW = parentClient.Right - parentClient.Left;
+        int targetH = parentClient.Bottom - parentClient.Top;
+        if (targetW <= 0 || targetH <= 0)
+        {
+            return;
+        }
+
+        if (_shimSession is { IsDxgiHooked: true })
+        {
+            EmbeddingMode = $"GPU {TargetWidth}×{TargetHeight}";
+        }
+
+        IntPtr promoted = ResolveUsableDxgiWindow(parent);
+        if (promoted != IntPtr.Zero && promoted != child)
+        {
+            _shimSession?.UpdateTargetHwnd(promoted);
+            _ = _embedder.EmbedWindow(promoted, parent, targetW, targetH);
+            EmbeddedTargetHwnd = promoted;
+            child = promoted;
+            LogReceived?.Invoke($"[Host] Finestra grafica GPU promossa (HWND {promoted}).");
+        }
+
+        // Only re-embed if an external engine forcibly stripped WS_CHILD; otherwise only gently sync size.
+        int style = Win32Native.GetWindowLongPtr(child, Win32Native.GWL_STYLE).ToInt32();
+        if ((style & Win32Native.WS_CHILD) == 0 || Win32Native.GetParent(child) != parent)
+        {
+            _ = _embedder.EmbedWindow(child, parent, targetW, targetH);
+            return;
+        }
 
         if (Win32Native.GetWindowRect(child, out var childRect) &&
             Win32Native.GetWindowRect(parent, out var parentRect))
@@ -664,16 +861,61 @@ internal sealed class TargetHostController : ITargetHostController
             int actualW = childRect.Right - childRect.Left;
             int actualH = childRect.Bottom - childRect.Top;
 
-            if (Math.Abs(actualX - targetX) > 1 ||
-                Math.Abs(actualY - targetY) > 1 ||
-                Math.Abs(actualW - targetW) > 1 ||
-                Math.Abs(actualH - targetH) > 1)
+            if (Math.Abs(actualX) > 2 ||
+                Math.Abs(actualY) > 2 ||
+                Math.Abs(actualW - targetW) > 2 ||
+                Math.Abs(actualH - targetH) > 2)
             {
-                _ = _embedder.EmbedWindow(child, parent, targetW, targetH);
-                _ = _embedder.ResizeEmbeddedWindow(child, targetX, targetY, targetW, targetH);
-                _lastTargetWidth = targetW;
-                _lastTargetHeight = targetH;
+                _ = _embedder.ResizeEmbeddedWindow(child, 0, 0, targetW, targetH, synchronous: IsVirtualViewportActive);
+                _lastPanelWidth = targetW;
+                _lastPanelHeight = targetH;
             }
+        }
+    }
+
+    private IntPtr ResolveUsableDxgiWindow(IntPtr containerHwnd)
+    {
+        IntPtr dxgi = _shimSession?.DxgiOutputHwnd ?? IntPtr.Zero;
+        if (dxgi == IntPtr.Zero || !Win32Native.IsWindow(dxgi))
+        {
+            return IntPtr.Zero;
+        }
+
+        string? cls = Win32Native.GetClassNameString(dxgi);
+        if (Win32WindowLocator.IsAuxiliaryOrConsoleWindowClass(cls))
+        {
+            return IntPtr.Zero;
+        }
+
+        if (Win32Native.GetParent(dxgi) == containerHwnd)
+        {
+            return dxgi;
+        }
+
+        if (!Win32Native.IsWindowVisible(dxgi))
+        {
+            return IntPtr.Zero;
+        }
+
+        if (Win32Native.GetWindowRect(dxgi, out var rect))
+        {
+            int w = rect.Right - rect.Left;
+            int h = rect.Bottom - rect.Top;
+            if (w < 64 || h < 64)
+            {
+                return IntPtr.Zero;
+            }
+        }
+
+        return dxgi;
+    }
+
+    private void DisposeShimSession()
+    {
+        if (_shimSession != null)
+        {
+            _shimSession.Dispose();
+            _shimSession = null;
         }
     }
 
@@ -693,6 +935,7 @@ internal sealed class TargetHostController : ITargetHostController
         {
             StopBoundsStabilizationLoop();
             StopLogMonitoring();
+            DisposeShimSession();
             if (_process != null && !_process.HasExited)
             {
                 try

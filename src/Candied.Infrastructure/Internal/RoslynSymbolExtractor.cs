@@ -40,7 +40,8 @@ internal static class RoslynSymbolExtractor
                 ClassDeclarationSyntax => CoreSymbolKind.Class,
                 StructDeclarationSyntax => CoreSymbolKind.Struct,
                 InterfaceDeclarationSyntax => CoreSymbolKind.Interface,
-                EnumDeclarationSyntax => CoreSymbolKind.Class,
+                EnumDeclarationSyntax => CoreSymbolKind.Enum,
+                RecordDeclarationSyntax r when r.ClassOrStructKeyword.IsKind(SyntaxKind.StructKeyword) => CoreSymbolKind.Struct,
                 RecordDeclarationSyntax => CoreSymbolKind.Class,
                 _ => CoreSymbolKind.Class
             };
@@ -77,7 +78,11 @@ internal static class RoslynSymbolExtractor
                 foreach (var baseTypeSyntax in typeDecl.BaseList.Types)
                 {
                     var baseTypeName = baseTypeSyntax.Type.ToString();
-                    if (isFirst && kind == CoreSymbolKind.Class && !baseTypeName.StartsWith('I'))
+                    if (kind == CoreSymbolKind.Enum)
+                    {
+                        baseType = baseTypeName;
+                    }
+                    else if (isFirst && kind == CoreSymbolKind.Class && !IsLikelyInterfaceName(baseTypeName))
                     {
                         baseType = baseTypeName;
                     }
@@ -91,9 +96,28 @@ internal static class RoslynSymbolExtractor
             }
 
             var fieldSignatures = new List<string>();
+            var propertySignatures = new List<string>();
             var methodSignatures = new List<string>();
 
-            if (typeDecl is TypeDeclarationSyntax typeDef)
+            if (typeDecl is EnumDeclarationSyntax enumDecl)
+            {
+                foreach (var enumMember in enumDecl.Members)
+                {
+                    string memberName = enumMember.Identifier.Text;
+                    string memberSig = enumMember.EqualsValue != null
+                        ? $"{memberName} = {enumMember.EqualsValue.Value}"
+                        : memberName;
+                    fieldSignatures.Add(memberSig);
+                    symbols.Add(new SymbolSummary(
+                        FullName: $"{fullTypeName}.{memberName}",
+                        Kind: CoreSymbolKind.Field,
+                        Namespace: typeNamespace,
+                        ModuleName: moduleName,
+                        Signature: memberSig,
+                        RelativeSourcePath: relativeFilePath));
+                }
+            }
+            else if (typeDecl is TypeDeclarationSyntax typeDef)
             {
                 foreach (var member in typeDef.Members)
                 {
@@ -123,10 +147,12 @@ internal static class RoslynSymbolExtractor
                         var propType = prop.Type.ToString();
                         var propModifiers = prop.Modifiers.ToString();
                         var propName = prop.Identifier.Text;
+                        string accessors = BuildPropertyAccessorSummary(prop);
                         var propSig = string.IsNullOrEmpty(propModifiers)
-                            ? $"{propType} {propName} {{ get; set; }}"
-                            : $"{propModifiers} {propType} {propName} {{ get; set; }}";
+                            ? $"{propType} {propName} {accessors}"
+                            : $"{propModifiers} {propType} {propName} {accessors}";
 
+                        propertySignatures.Add(propSig);
                         symbols.Add(new SymbolSummary(
                             FullName: $"{fullTypeName}.{propName}",
                             Kind: CoreSymbolKind.Property,
@@ -221,10 +247,54 @@ internal static class RoslynSymbolExtractor
                 MethodSignatures: methodSignatures,
                 RawSourceCode: typeDecl.ToFullString().Trim(),
                 ModuleName: moduleName,
-                RelativeSourcePath: relativeFilePath));
+                RelativeSourcePath: relativeFilePath,
+                PropertySignatures: propertySignatures,
+                Kind: kind));
         }
 
         return (symbols, typeDetails);
+    }
+
+    private static bool IsLikelyInterfaceName(string typeName)
+    {
+        if (string.IsNullOrWhiteSpace(typeName))
+        {
+            return false;
+        }
+
+        string clean = typeName.Trim();
+        int genericIdx = clean.IndexOf('<', System.StringComparison.Ordinal);
+        if (genericIdx > 0)
+        {
+            clean = clean[..genericIdx];
+        }
+
+        int dotIdx = clean.LastIndexOf('.');
+        if (dotIdx >= 0 && dotIdx + 1 < clean.Length)
+        {
+            clean = clean[(dotIdx + 1)..];
+        }
+
+        return clean.Length >= 2 && clean[0] == 'I' && char.IsUpper(clean[1]);
+    }
+
+    private static string BuildPropertyAccessorSummary(PropertyDeclarationSyntax prop)
+    {
+        if (prop.AccessorList == null || prop.AccessorList.Accessors.Count == 0)
+        {
+            return "{ get; }";
+        }
+
+        var parts = new List<string>(prop.AccessorList.Accessors.Count);
+        foreach (var acc in prop.AccessorList.Accessors)
+        {
+            string mod = acc.Modifiers.ToString();
+            parts.Add(string.IsNullOrEmpty(mod)
+                ? $"{acc.Keyword.Text};"
+                : $"{mod} {acc.Keyword.Text};");
+        }
+
+        return $"{{ {string.Join(" ", parts)} }}";
     }
 
     private static List<BaseTypeDeclarationSyntax> CollectTypeDeclarations(SyntaxList<MemberDeclarationSyntax> members)

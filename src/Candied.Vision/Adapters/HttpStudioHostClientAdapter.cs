@@ -30,7 +30,7 @@ internal sealed class HttpStudioHostClientAdapter : IStudioHostClient, IDisposab
     public HttpStudioHostClientAdapter(IStudioSessionManager sessionManager, HttpClient? httpClient = null)
     {
         _sessionManager = sessionManager ?? throw new ArgumentNullException(nameof(sessionManager));
-        _httpClient = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
+        _httpClient = httpClient ?? new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
     }
 
     public async Task<StudioSessionInfo?> GetCurrentSessionAsync(CancellationToken ct = default)
@@ -320,6 +320,165 @@ internal sealed class HttpStudioHostClientAdapter : IStudioHostClient, IDisposab
         }
     }
 
+    public async Task<Result<HumanTaskResult, VisionError>> RequestHumanActionAsync(
+        HumanTaskRequest request,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        var session = await GetCurrentSessionAsync(ct).ConfigureAwait(false);
+        if (session == null)
+        {
+            return Result.Fail<HumanTaskResult, VisionError>(new VisionError(
+                "STUDIO_NOT_RUNNING",
+                "Candied Studio is not running.",
+                "Launch a target first via 'game-launch' before requesting human Co-Pilot actions."));
+        }
+
+        try
+        {
+            int effectiveTimeoutSec = Math.Clamp(request.TimeoutSeconds <= 0 ? 300 : request.TimeoutSeconds, 10, 1800);
+            var normalizedReq = request with { TimeoutSeconds = effectiveTimeoutSec };
+            string body = JsonSerializer.Serialize(normalizedReq, JsonOptions);
+
+            using var req = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{session.StudioPort}/human-task");
+            req.Headers.Add("X-Candied-Studio-Token", session.StudioToken);
+            req.Content = new StringContent(body, Encoding.UTF8, "application/json");
+
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(effectiveTimeoutSec + 15));
+
+            using var resp = await _httpClient.SendAsync(req, cts.Token).ConfigureAwait(false);
+            string text = await resp.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
+            {
+                return Result.Fail<HumanTaskResult, VisionError>(new VisionError(
+                    $"STUDIO_HTTP_{(int)resp.StatusCode}",
+                    $"Human Co-Pilot task failed: {text}",
+                    "Ensure a game or emulator window is active inside Candied Studio."));
+            }
+
+            var wire = JsonSerializer.Deserialize<HumanTaskWireResponseDto>(text, JsonOptions);
+            if (wire == null)
+            {
+                return Result.Fail<HumanTaskResult, VisionError>(new VisionError(
+                    "STUDIO_PARSE_ERROR",
+                    "Invalid human task response from Studio.",
+                    "Retry the Co-Pilot request."));
+            }
+
+            var screenshots = new System.Collections.Generic.List<byte[]>();
+            if (wire.ScreenshotsBase64 != null)
+            {
+                foreach (string b64 in wire.ScreenshotsBase64)
+                {
+                    if (!string.IsNullOrWhiteSpace(b64))
+                    {
+                        screenshots.Add(Convert.FromBase64String(b64));
+                    }
+                }
+            }
+
+            return Result.Ok<HumanTaskResult, VisionError>(new HumanTaskResult(
+                Status: wire.Status,
+                UserNotes: wire.UserNotes,
+                CapturedScreenshotsPng: screenshots,
+                ActiveVisionTier: wire.ActiveVisionTier,
+                ElapsedMs: wire.ElapsedMs));
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return Result.Ok<HumanTaskResult, VisionError>(new HumanTaskResult(
+                Status: HumanTaskOutcomeStatus.TimedOut,
+                UserNotes: null,
+                CapturedScreenshotsPng: Array.Empty<byte[]>(),
+                ActiveVisionTier: VisionTier.None,
+                ElapsedMs: request.TimeoutSeconds * 1000L));
+        }
+        catch (Exception ex)
+        {
+            return Result.Fail<HumanTaskResult, VisionError>(new VisionError(
+                "STUDIO_HUMAN_TASK_ERROR",
+                ex.Message,
+                "Verify Studio window availability."));
+        }
+    }
+
+    public async Task<Result<ClipCaptureResult, VisionError>> CaptureClipAsync(
+        ClipCaptureRequest request,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        var session = await GetCurrentSessionAsync(ct).ConfigureAwait(false);
+        if (session == null)
+        {
+            return Result.Fail<ClipCaptureResult, VisionError>(new VisionError(
+                "STUDIO_NOT_RUNNING",
+                "Candied Studio is not running.",
+                "Launch a target first via 'game-launch' before capturing clips."));
+        }
+
+        try
+        {
+            string body = JsonSerializer.Serialize(request, JsonOptions);
+            using var req = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{session.StudioPort}/clip");
+            req.Headers.Add("X-Candied-Studio-Token", session.StudioToken);
+            req.Content = new StringContent(body, Encoding.UTF8, "application/json");
+
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromMilliseconds(Math.Max(20000, request.DurationMs + 15000)));
+
+            using var resp = await _httpClient.SendAsync(req, cts.Token).ConfigureAwait(false);
+            string text = await resp.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
+            {
+                return Result.Fail<ClipCaptureResult, VisionError>(new VisionError(
+                    $"STUDIO_HTTP_{(int)resp.StatusCode}",
+                    $"Clip capture failed: {text}",
+                    "Ensure a game or emulator window is running inside Studio."));
+            }
+
+            var wire = JsonSerializer.Deserialize<ClipCaptureWireResponseDto>(text, JsonOptions);
+            if (wire == null || string.IsNullOrWhiteSpace(wire.ContactSheetBase64))
+            {
+                return Result.Fail<ClipCaptureResult, VisionError>(new VisionError(
+                    "STUDIO_EMPTY_CLIP",
+                    "Studio returned an empty clip response.",
+                    "Wait a moment after launching the game and retry 'capture-clip'."));
+            }
+
+            byte[] sheetBytes = Convert.FromBase64String(wire.ContactSheetBase64);
+            var frames = new System.Collections.Generic.List<ClipFrameEntry>();
+            if (wire.Frames != null)
+            {
+                foreach (var f in wire.Frames)
+                {
+                    if (!string.IsNullOrWhiteSpace(f.PngBase64))
+                    {
+                        frames.Add(new ClipFrameEntry(Convert.FromBase64String(f.PngBase64), f.OffsetMs, f.Label ?? string.Empty));
+                    }
+                }
+            }
+
+            return Result.Ok<ClipCaptureResult, VisionError>(new ClipCaptureResult(
+                ContactSheetPng: sheetBytes,
+                Frames: frames,
+                TileColumns: wire.TileColumns,
+                Width: wire.Width,
+                Height: wire.Height,
+                SourceTier: wire.SourceTier,
+                SpanMs: wire.SpanMs));
+        }
+        catch (Exception ex)
+        {
+            return Result.Fail<ClipCaptureResult, VisionError>(new VisionError(
+                "STUDIO_CLIP_ERROR",
+                ex.Message,
+                "Verify Studio host responsiveness."));
+        }
+    }
+
     public void Dispose()
     {
         if (!_isDisposed)
@@ -432,5 +591,29 @@ internal sealed class HttpStudioHostClientAdapter : IStudioHostClient, IDisposab
         int TargetHeight,
         int PanelWidth,
         int PanelHeight
+    );
+
+    private sealed record HumanTaskWireResponseDto(
+        HumanTaskOutcomeStatus Status,
+        string? UserNotes,
+        System.Collections.Generic.List<string>? ScreenshotsBase64,
+        VisionTier ActiveVisionTier,
+        long ElapsedMs
+    );
+
+    private sealed record ClipFrameWireDto(
+        string? PngBase64,
+        long OffsetMs,
+        string? Label
+    );
+
+    private sealed record ClipCaptureWireResponseDto(
+        string? ContactSheetBase64,
+        System.Collections.Generic.List<ClipFrameWireDto>? Frames,
+        int TileColumns,
+        int Width,
+        int Height,
+        VisionTier SourceTier,
+        long SpanMs
     );
 }

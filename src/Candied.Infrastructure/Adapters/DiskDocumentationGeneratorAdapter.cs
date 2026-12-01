@@ -29,6 +29,12 @@ internal sealed class DiskDocumentationGeneratorAdapter : IDocumentationGenerato
         {
             Directory.CreateDirectory(docsDirectoryPath);
 
+            string legacyOverviewPath = Path.Combine(docsDirectoryPath, "GAME_OVERVIEW.md");
+            if (File.Exists(legacyOverviewPath))
+            {
+                try { File.Delete(legacyOverviewPath); } catch { }
+            }
+
             string overviewMarkdown = KnowledgeHubRenderers.RenderOverview(overview);
             await File.WriteAllTextAsync(Path.Combine(docsDirectoryPath, "TARGET_OVERVIEW.md"), overviewMarkdown, ct).ConfigureAwait(false);
 

@@ -138,7 +138,7 @@ internal sealed class McpServer
         sb.AppendLine("2. If EnvironmentSetup is supported and modLoader.isInstalled is false, call 'setup()'.");
         sb.AppendLine("3. Call 'extract-code(moduleName)' on the primary CoreLogic module, then query symbols/code via 'query', 'search-code', and 'type'.");
         sb.AppendLine("4. Launch any game or emulator directly in Candied Studio via 'game-launch(targetPath, runnerPath?)' — Tier 1 BaseWindow screenshot & input work immediately; Tier 2 SensorBridge connects automatically when a sensor is present.");
-        sb.AppendLine("5. Interact via 'screenshot', 'send-input' (pointer, keyboard, gamepad), or semantic 'trigger-action' / 'get-controls' / 'set-controls'.");
+        sb.AppendLine("5. Interact via 'screenshot', 'capture-clip' (temporal contact-sheet), 'send-input' (pointer, keyboard, gamepad — physical input stays active by default), 'trigger-action', or delegate complex in-game navigation/verification to the player via 'request-human-action' (Co-Pilot banner in Studio).");
         sb.AppendLine("6. Call 'scaffold(modName)', author your mod code in 'mods/<ModName>/', compile via 'build(projectFilePath)', and verify via 'logs' and 'screenshot'.");
 
         foreach (var guide in _workbench.GetPlatformGuides())
@@ -263,6 +263,7 @@ internal sealed class McpServer
                 return await _workbench.InspectTargetAsync(
                     GetStringArg(arguments, "targetPath", "target_path") ?? string.Empty,
                     GetStringArg(arguments, "runnerPath", "runner_path"),
+                    GetBoolArg(arguments, "includeAuxiliaryModules", "include_auxiliary_modules") ?? false,
                     ct).ConfigureAwait(false);
 
             case "setup":
@@ -270,7 +271,7 @@ internal sealed class McpServer
                     GetStringArg(arguments, "targetPath", "target_path"),
                     GetStringArg(arguments, "runnerPath", "runner_path"),
                     GetBoolArg(arguments, "forceReinstall", "force_reinstall") ?? false,
-                    GetBoolArg(arguments, "enableConsoleLogging", "enable_console_logging") ?? true,
+                    GetBoolArg(arguments, "enableConsoleLogging", "enable_console_logging") ?? false,
                     ct).ConfigureAwait(false);
 
             case "rollback":
@@ -493,9 +494,47 @@ internal sealed class McpServer
                     GetStringArg(arguments, "token"),
                     ct).ConfigureAwait(false);
 
+            case "capture-clip":
+            case "capture_clip":
+                return await _workbench.CaptureClipAsync(
+                    GetStringArg(arguments, "mode"),
+                    GetIntArg(arguments, "durationMs", "duration_ms") ?? 3000,
+                    GetIntArg(arguments, "frameCount", "frame_count") ?? 6,
+                    GetBoolArg(arguments, "saveIndividualFrames", "save_individual_frames") ?? false,
+                    ct).ConfigureAwait(false);
+
+            case "request-human-action":
+            case "request_human_action":
+                return await ExecuteRequestHumanActionToolAsync(arguments, ct).ConfigureAwait(false);
+
             default:
                 return null;
         }
+    }
+
+    private async Task<string> ExecuteRequestHumanActionToolAsync(JsonElement arguments, CancellationToken ct)
+    {
+        var checklist = new List<string>();
+        if (arguments.ValueKind == JsonValueKind.Object &&
+            arguments.TryGetProperty("checklist", out var cl) &&
+            cl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in cl.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(item.GetString()))
+                {
+                    checklist.Add(item.GetString()!.Trim());
+                }
+            }
+        }
+
+        return await _workbench.RequestHumanActionAsync(
+            title: GetStringArg(arguments, "title") ?? "Verifica Mod in Gioco",
+            instructions: GetStringArg(arguments, "instructions", "prompt") ?? string.Empty,
+            checklist: checklist.Count > 0 ? checklist : null,
+            timeoutSeconds: GetIntArg(arguments, "timeoutSeconds", "timeout_seconds") ?? 300,
+            autoCaptureOnComplete: GetBoolArg(arguments, "autoCaptureOnComplete", "auto_capture_on_complete") ?? true,
+            ct: ct).ConfigureAwait(false);
     }
 
     private async Task<string> ExecuteScaffoldToolAsync(JsonElement arguments, CancellationToken ct)
@@ -532,6 +571,20 @@ internal sealed class McpServer
             ? "click"
             : "press";
 
+        var modifiers = new List<string>();
+        if (arguments.ValueKind == JsonValueKind.Object &&
+            arguments.TryGetProperty("modifiers", out var modsArr) &&
+            modsArr.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var m in modsArr.EnumerateArray())
+            {
+                if (m.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(m.GetString()))
+                {
+                    modifiers.Add(m.GetString()!.Trim());
+                }
+            }
+        }
+
         var req = new VisionInputRequest
         {
             Channel = channel,
@@ -540,6 +593,7 @@ internal sealed class McpServer
             Y = GetFloatArg(arguments, "y"),
             Button = GetIntArg(arguments, "button") ?? 0,
             Key = GetStringArg(arguments, "key"),
+            Modifiers = modifiers,
             GamepadButton = GetStringArg(arguments, "gamepadButton", "gamepad_button"),
             Stick = GetStringArg(arguments, "stick"),
             StickX = GetFloatArg(arguments, "stickX", "stick_x"),

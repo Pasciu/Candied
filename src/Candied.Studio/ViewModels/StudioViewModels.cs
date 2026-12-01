@@ -8,14 +8,24 @@ using Candied.Vision.Protocol;
 
 namespace Candied.Studio.ViewModels;
 
+public sealed record InternalResolutionOption(string Key, string DisplayName, int Width, int Height)
+{
+    public static IReadOnlyList<InternalResolutionOption> DefaultResolutions { get; } =
+    [
+        new InternalResolutionOption("1920x1080", "1920 × 1080 (16:9)", 1920, 1080),
+        new InternalResolutionOption("1280x720", "1280 × 720 (16:9)", 1280, 720),
+        new InternalResolutionOption("2560x1440", "2560 × 1440 (16:9)", 2560, 1440),
+        new InternalResolutionOption("1440x1080", "1440 × 1080 (4:3)", 1440, 1080),
+        new InternalResolutionOption("1024x768", "1024 × 768 (4:3)", 1024, 768)
+    ];
+}
+
 public sealed record ViewportPresetOption(string Key, string DisplayName)
 {
     public static IReadOnlyList<ViewportPresetOption> DefaultPresets { get; } =
     [
-        new ViewportPresetOption("auto_16_9", "Auto-Fit 16:9 (Proporzioni 1080p)"),
-        new ViewportPresetOption("960x540", "960×540 (qHD Compact • 50% 1080p)"),
-        new ViewportPresetOption("1280x720", "1280×720 (HD 16:9 • 67% 1080p)"),
-        new ViewportPresetOption("1920x1080", "1920×1080 (Full HD 16:9)")
+        new ViewportPresetOption("auto_16_9", "Adatta proporzioni"),
+        new ViewportPresetOption("fill", "Riempi area (stira)")
     ];
 }
 
@@ -40,8 +50,8 @@ public sealed record StudioLogEntry(
         {
             "Error" => "#F87171",
             "Warning" => "#FBBF24",
-            "Bridge" => "#38BDF8",
-            _ => "#E4E4E7"
+            "Bridge" => "#A1A1AA",
+            _ => "#D4D4D8"
         };
 
         return new StudioLogEntry(timeStr, msg, full, level, color);
@@ -122,8 +132,8 @@ public sealed record UiElementItemViewModel(
             frameHeight > 0 ? frameHeight : ViewportCalculator.ReferenceDesignHeight);
 
         string label = string.IsNullOrWhiteSpace(dto.Text) ? dto.Id : $"{dto.Text} ({dto.Id})";
-        string coords = $"Frame: ({cx:F0}, {cy:F0}) [{dto.PixelRect.Width:F0}×{dto.PixelRect.Height:F0}]";
-        string refCoords = $"1080p: ({refX}, {refY})";
+        string coords = $"{cx:F0}, {cy:F0} ({dto.PixelRect.Width:F0}×{dto.PixelRect.Height:F0})";
+        string refCoords = $"1080p: {refX}, {refY}";
 
         return new UiElementItemViewModel(
             dto.Id,
@@ -149,7 +159,7 @@ public sealed record SceneCameraItemViewModel(
         ArgumentNullException.ThrowIfNull(dto);
 
         string proj = dto.Orthographic
-            ? $"Ortho (Size {dto.OrthographicSize:F2})"
+            ? $"Ortho {dto.OrthographicSize:F1}"
             : "Perspective";
 
         float px = dto.Position != null && dto.Position.Length > 0 ? dto.Position[0] : 0f;
@@ -159,8 +169,8 @@ public sealed record SceneCameraItemViewModel(
         return new SceneCameraItemViewModel(
             dto.Name,
             proj,
-            $"Pos: ({px:F1}, {py:F1}, {pz:F1})",
-            $"Depth: {dto.Depth:F0}");
+            $"({px:F1}, {py:F1}, {pz:F1})",
+            $"d:{dto.Depth:F0}");
     }
 }
 
@@ -189,11 +199,11 @@ public sealed record SceneNodeItemViewModel(
         float ex = dto.BoundsExtents != null && dto.BoundsExtents.Length > 0 ? dto.BoundsExtents[0] : 0f;
         float ey = dto.BoundsExtents != null && dto.BoundsExtents.Length > 1 ? dto.BoundsExtents[1] : 0f;
 
-        string bounds = $"Center: ({cx:F2}, {cy:F2}) • Size: ({ex * 2:F2}×{ey * 2:F2})";
+        string bounds = $"({cx:F1}, {cy:F1}) · {ex * 2:F1}×{ey * 2:F1}";
 
         string attrs = dto.Attributes != null && dto.Attributes.Count > 0
-            ? string.Join(" • ", dto.Attributes.Take(4).Select(kv => $"{kv.Key}: {kv.Value}"))
-            : "-";
+            ? string.Join(" · ", dto.Attributes.Take(4).Select(kv => $"{kv.Key}: {kv.Value}"))
+            : string.Empty;
 
         return new SceneNodeItemViewModel(
             dto.Name,
@@ -205,36 +215,62 @@ public sealed record SceneNodeItemViewModel(
     }
 }
 
+public sealed record ControlChannelOption(InputChannel Channel, string DisplayName)
+{
+    public static IReadOnlyList<ControlChannelOption> DefaultChannels { get; } =
+    [
+        new ControlChannelOption(InputChannel.Keyboard, "Tastiera"),
+        new ControlChannelOption(InputChannel.Gamepad, "Gamepad")
+    ];
+}
+
 public sealed record ControlActionItemViewModel(
     string ActionName,
     string DisplayName,
     string Source,
-    string BindingsSummary)
+    string SourceBadge,
+    string BindingsSummary,
+    bool IsRemovable)
 {
     public static ControlActionItemViewModel FromEntry(ControlActionEntry entry)
     {
         ArgumentNullException.ThrowIfNull(entry);
 
         string summary = entry.Bindings.Count == 0
-            ? "(Nessun binding)"
-            : string.Join(" | ", entry.Bindings.Select(FormatBinding));
+            ? "Nessun tasto associato"
+            : string.Join("  ·  ", entry.Bindings.Select(FormatBinding));
+
+        string badge = (entry.Source ?? string.Empty).Trim().ToLowerInvariant() switch
+        {
+            "user" => "utente",
+            "agent" => "agente",
+            "extracted" => "gioco",
+            "builtin" => "base",
+            var s when !string.IsNullOrEmpty(s) => s,
+            _ => "profilo"
+        };
+
+        bool removable = !string.Equals(entry.Source, "builtin", StringComparison.OrdinalIgnoreCase);
+        string title = string.IsNullOrWhiteSpace(entry.DisplayName) ? entry.ActionName : entry.DisplayName;
 
         return new ControlActionItemViewModel(
             entry.ActionName,
-            entry.DisplayName,
-            entry.Source,
-            summary);
+            title,
+            entry.Source ?? "user",
+            badge,
+            summary,
+            removable);
     }
 
     private static string FormatBinding(InputBinding b)
     {
         return b.Channel switch
         {
-            InputChannel.Keyboard => $"Key: {b.Key}",
-            InputChannel.Gamepad => $"Pad: {b.GamepadButton}",
+            InputChannel.Keyboard => $"Tastiera · {b.Key}",
+            InputChannel.Gamepad => $"Gamepad · {b.GamepadButton}",
             _ => b.NormalizedX.HasValue && b.NormalizedY.HasValue
-                ? $"Mouse({b.MouseButton}) @ ({b.NormalizedX.Value:F2}, {b.NormalizedY.Value:F2})"
-                : $"Mouse({b.MouseButton})"
+                ? $"Mouse · ({b.NormalizedX.Value:F2}, {b.NormalizedY.Value:F2})"
+                : $"Mouse · Tasto {b.MouseButton}"
         };
     }
 }
