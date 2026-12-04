@@ -23,6 +23,7 @@ public sealed class CoreUseCasesTests
         public IEnvironmentSetupCapability? EnvironmentSetup => null;
         public ICodeKnowledgeCapability? CodeKnowledge => null;
         public IAssetPipelineCapability? AssetPipeline => null;
+        public IAssetIntegrationCapability? AssetIntegration => null;
         public IModWorkspaceCapability? ModWorkspace => null;
         public IRuntimeLogCapability? RuntimeLogs => null;
 
@@ -104,5 +105,72 @@ public sealed class CoreUseCasesTests
         var assetRes = await extractAssetsUseCase.ExecuteAsync("C:/Roms/Game.iso", null, new AssetExtractionFilter(), layout);
         Assert.True(assetRes.IsFailure);
         Assert.IsType<UnsupportedCapabilityError>(assetRes.Error);
+    }
+
+    [Fact]
+    public async Task ExtractAssetsUseCase_AutoRendersPreviewPng_ForExtractedMeshAssets()
+    {
+        var platform = new MeshExtractStubPlatform();
+        var registry = new FakePlatformRegistry(platform);
+        var renderer = new RecordingMeshReferenceRenderer();
+        var useCase = new ExtractAssetsUseCase(registry, renderer);
+        var layout = new CandiedStorageLayout("C:/Workspace");
+
+        var res = await useCase.ExecuteAsync("C:/Games/Demo", null, new AssetExtractionFilter(), layout);
+        Assert.True(res.IsSuccess);
+        Assert.Equal(2, res.Value.Count);
+
+        var meshItem = res.Value[0];
+        Assert.Equal("Mesh", meshItem.AssetType);
+        Assert.Equal("C:/Workspace/.candied/games/TestRom/assets/Sword_preview.png", meshItem.PreviewImagePath);
+
+        var texItem = res.Value[1];
+        Assert.Equal("Texture2D", texItem.AssetType);
+        Assert.Null(texItem.PreviewImagePath);
+        Assert.Single(renderer.RenderedInputs);
+    }
+
+    private sealed class MeshExtractStubPlatform : ITargetPlatform, IAssetPipelineCapability
+    {
+        public string PlatformId => "test.mesh.extract";
+        public string DisplayName => "Mesh Extract Stub";
+        public int Priority => 50;
+        public IEnvironmentSetupCapability? EnvironmentSetup => null;
+        public ICodeKnowledgeCapability? CodeKnowledge => null;
+        public IAssetPipelineCapability? AssetPipeline => this;
+        public IAssetIntegrationCapability? AssetIntegration => null;
+        public IModWorkspaceCapability? ModWorkspace => null;
+        public IRuntimeLogCapability? RuntimeLogs => null;
+
+        public bool CanHandle(string targetPath, string? runnerPath = null) => true;
+
+        public Task<Result<TargetDescriptor, DetectionError>> InspectAsync(string targetPath, string? runnerPath, CandiedStorageLayout layout, CancellationToken ct = default) =>
+            new MinimalTargetPlatform().InspectAsync(targetPath, runnerPath, layout, ct);
+
+        public Task<Result<IReadOnlyList<DiscoveredAssetInfo>, AssetExtractionError>> DiscoverAssetsAsync(TargetDescriptor target, AssetDiscoveryFilter filter, CancellationToken ct = default) =>
+            Task.FromResult(Result.Ok<IReadOnlyList<DiscoveredAssetInfo>, AssetExtractionError>([]));
+
+        public Task<Result<IReadOnlyList<ExtractedAssetInfo>, AssetExtractionError>> ExtractAssetsAsync(TargetDescriptor target, AssetExtractionFilter filter, string outputDirectory, CancellationToken ct = default) =>
+            Task.FromResult(Result.Ok<IReadOnlyList<ExtractedAssetInfo>, AssetExtractionError>(
+            [
+                new ExtractedAssetInfo("Sword", "Mesh", $"{outputDirectory}/Sword.obj", 128, 8, 12),
+                new ExtractedAssetInfo("SwordTex", "Texture2D", $"{outputDirectory}/SwordTex.png", 256, 64, 64)
+            ]));
+    }
+
+    private sealed class RecordingMeshReferenceRenderer : IMeshReferenceRenderer
+    {
+        public List<string> RenderedInputs { get; } = [];
+
+        public Task<Result<string, AssetSynthesisError>> RenderMeshReferenceAsync(
+            string meshFilePath,
+            string outputPngPath,
+            string? albedoTexturePath = null,
+            string? baseColorHex = null,
+            CancellationToken ct = default)
+        {
+            RenderedInputs.Add(meshFilePath);
+            return Task.FromResult(Result.Ok<string, AssetSynthesisError>(outputPngPath));
+        }
     }
 }

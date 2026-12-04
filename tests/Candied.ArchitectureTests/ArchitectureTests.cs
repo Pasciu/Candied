@@ -23,6 +23,7 @@ public class ArchitectureTests
             typeof(Vision.Protocol.VisionConstants).Assembly,
             typeof(Vision.DependencyInjection).Assembly,
             typeof(Infrastructure.DependencyInjection).Assembly,
+            typeof(Assets.DependencyInjection).Assembly,
             typeof(Platforms.Unity.Shared.DependencyInjection).Assembly,
             typeof(Platforms.Unity.Mono.DependencyInjection).Assembly,
             typeof(Agent.Program).Assembly
@@ -50,6 +51,9 @@ public class ArchitectureTests
     private readonly IObjectProvider<IType> InfrastructureLayer =
         Types().That().ResideInAssembly(typeof(Infrastructure.DependencyInjection).Assembly).As("Infrastructure Layer");
 
+    private readonly IObjectProvider<IType> AssetsLayer =
+        Types().That().ResideInAssembly(typeof(Assets.DependencyInjection).Assembly).As("Assets Layer");
+
     private readonly IObjectProvider<IType> UnitySharedPlatformLayer =
         Types().That().ResideInAssembly(typeof(Platforms.Unity.Shared.DependencyInjection).Assembly).As("Unity Shared Platform Layer");
 
@@ -72,6 +76,7 @@ public class ArchitectureTests
             .AndShould().NotDependOnAny(VisionProtocolLayer)
             .AndShould().NotDependOnAny(VisionLayer)
             .AndShould().NotDependOnAny(InfrastructureLayer)
+            .AndShould().NotDependOnAny(AssetsLayer)
             .AndShould().NotDependOnAny(UnitySharedPlatformLayer)
             .AndShould().NotDependOnAny(UnityMonoPlatformLayer)
             .AndShould().NotDependOnAny(AgentLayer);
@@ -86,6 +91,7 @@ public class ArchitectureTests
             .Should().NotDependOnAny(VisionProtocolLayer)
             .AndShould().NotDependOnAny(VisionLayer)
             .AndShould().NotDependOnAny(InfrastructureLayer)
+            .AndShould().NotDependOnAny(AssetsLayer)
             .AndShould().NotDependOnAny(UnitySharedPlatformLayer)
             .AndShould().NotDependOnAny(UnityMonoPlatformLayer)
 #if WINDOWS
@@ -94,6 +100,35 @@ public class ArchitectureTests
             .AndShould().NotDependOnAny(AgentLayer);
 
         rule.Check(Architecture);
+    }
+
+    [Fact]
+    public void Primitives_And_Vision_And_Studio_And_Platforms_Must_Not_Depend_On_Assets()
+    {
+        IArchRule callersRule = Types().That().Are(PrimitivesLayer)
+            .Or().Are(VisionProtocolLayer)
+            .Or().Are(VisionLayer)
+            .Or().Are(InfrastructureLayer)
+            .Or().Are(UnitySharedPlatformLayer)
+            .Or().Are(UnityMonoPlatformLayer)
+#if WINDOWS
+            .Or().Are(StudioLayer)
+#endif
+            .Should().NotDependOnAny(AssetsLayer);
+
+        IArchRule assetsIsolationRule = Types().That().Are(AssetsLayer)
+            .Should().NotDependOnAny(InfrastructureLayer)
+            .AndShould().NotDependOnAny(VisionProtocolLayer)
+            .AndShould().NotDependOnAny(VisionLayer)
+            .AndShould().NotDependOnAny(UnitySharedPlatformLayer)
+            .AndShould().NotDependOnAny(UnityMonoPlatformLayer)
+#if WINDOWS
+            .AndShould().NotDependOnAny(StudioLayer)
+#endif
+            .AndShould().NotDependOnAny(AgentLayer);
+
+        callersRule.Check(Architecture);
+        assetsIsolationRule.Check(Architecture);
     }
 
     [Fact]
@@ -140,6 +175,7 @@ public class ArchitectureTests
             .AndShould().NotDependOnAny(CoreLayer)
             .AndShould().NotDependOnAny(VisionLayer)
             .AndShould().NotDependOnAny(InfrastructureLayer)
+            .AndShould().NotDependOnAny(AssetsLayer)
             .AndShould().NotDependOnAny(UnitySharedPlatformLayer)
             .AndShould().NotDependOnAny(UnityMonoPlatformLayer)
             .AndShould().NotDependOnAny(AgentLayer);
@@ -147,6 +183,7 @@ public class ArchitectureTests
         IArchRule visionRule = Types().That().Are(VisionLayer)
             .Should().NotDependOnAny(CoreLayer)
             .AndShould().NotDependOnAny(InfrastructureLayer)
+            .AndShould().NotDependOnAny(AssetsLayer)
             .AndShould().NotDependOnAny(UnitySharedPlatformLayer)
             .AndShould().NotDependOnAny(UnityMonoPlatformLayer)
 #if WINDOWS
@@ -165,6 +202,7 @@ public class ArchitectureTests
         IArchRule rule = Types().That().Are(StudioLayer)
             .Should().NotDependOnAny(CoreLayer)
             .AndShould().NotDependOnAny(InfrastructureLayer)
+            .AndShould().NotDependOnAny(AssetsLayer)
             .AndShould().NotDependOnAny(UnitySharedPlatformLayer)
             .AndShould().NotDependOnAny(UnityMonoPlatformLayer)
             .AndShould().NotDependOnAny(AgentLayer);
@@ -203,6 +241,9 @@ public class ArchitectureTests
         IArchRule infraAdapters = Classes().That().ResideInNamespaceMatching(@"^Candied\.Infrastructure\.(Adapters|Internal).*")
             .Should().NotBePublic();
 
+        IArchRule assetsImpls = Classes().That().ResideInNamespaceMatching(@"^Candied\.Assets\.(Adapters|Internal).*")
+            .Should().NotBePublic();
+
         IArchRule visionAdapters = Classes().That().ResideInNamespaceMatching(@"^Candied\.Vision\.Adapters.*")
             .Should().NotBePublic();
 
@@ -214,6 +255,7 @@ public class ArchitectureTests
             .Should().NotBePublic();
 
         infraAdapters.Check(Architecture);
+        assetsImpls.Check(Architecture);
         visionAdapters.Check(Architecture);
         unitySharedImpls.Check(Architecture);
         unityMonoImpls.Check(Architecture);
@@ -234,6 +276,7 @@ public class ArchitectureTests
         var adapterTypes = new[]
         {
             typeof(Infrastructure.DependencyInjection).Assembly,
+            typeof(Assets.DependencyInjection).Assembly,
             typeof(Vision.DependencyInjection).Assembly
         }
         .SelectMany(a => a.GetTypes())

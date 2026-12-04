@@ -2,11 +2,11 @@
 
 ## 1. Overview
 `Candied.Agent` (`net9.0`) is the CLI and Model Context Protocol (MCP) presentation orchestrator of Candied. It operates in two modes:
-1. **MCP JSON-RPC 2.0 Stdio Server** (default when invoked with no CLI arguments): Exposes Candied's 31 engine-agnostic core & vision tools plus all dynamically registered `IPlatformToolProvider` tools (33 total with `unity-add-reference` and `unity-install-sensor`) to AI coding assistants (Antigravity, Claude Desktop, Cursor).
-2. **Direct CLI Mode**: Executes any core or platform-specific tool from the terminal (`dotnet run --project src/Candied.Agent -- <command> ...`).
+1. **MCP JSON-RPC 2.0 Stdio Server** (default when invoked with no CLI arguments): Exposes Candied's 37 engine-agnostic core, asset synthesis, & vision tools plus all dynamically registered `IPlatformToolProvider` tools (39 total with `unity-add-reference` and `unity-install-sensor`) to AI coding assistants (Antigravity, Claude Code, Codex, Cursor). `McpServer.HandleInitialize` broadcasts universal pipeline and operational guardrails (including strict prohibition of shell-based `Candied.Studio` launches) in the standard MCP `instructions` payload.
+2. **Direct CLI Mode**: Executes any core or platform-specific tool from the terminal (`dotnet run --project src/Candied.Agent -- <command> ...`). Live Studio commands (`game-launch`) enforce `InteractiveDesktopGuard` (`WinSta0\Default`) so sandboxed AI shells fail fast rather than spawning invisible windows, while preserving CLI access for direct human terminal debugging.
 
 * **Namespace:** `Candied.Agent`
-* **Dependencies:** `Candied.Primitives`, `Candied.Core`, `Candied.Infrastructure`, `Candied.Vision.Protocol`, `Candied.Vision`, and registered `Candied.Platforms.*` modules (currently `Candied.Platforms.Unity.Mono`).
+* **Dependencies:** `Candied.Primitives`, `Candied.Core`, `Candied.Infrastructure`, `Candied.Assets`, `Candied.Vision.Protocol`, `Candied.Vision`, and registered `Candied.Platforms.*` modules (currently `Candied.Platforms.Unity.Mono`).
 
 ---
 
@@ -15,6 +15,7 @@
 `Program.cs` is the single composition root assembling all layers via `Microsoft.Extensions.DependencyInjection`:
 ```csharp
 services.AddCandiedCoreAndInfrastructure();
+services.AddCandiedAssetSynthesis();
 services.AddVisionInfrastructure();
 services.AddUnityMonoPlatform(); // Future platforms plug in here with 1 line!
 services.AddTransient<AgentWorkbenchService>();
@@ -28,7 +29,7 @@ Adding a new target platform in future phases (e.g., `services.AddUnityIl2CppPla
 ## 3. Non-Blocking MCP Server & Dynamic Tool Discovery
 
 * **`McpServer`:** Implements JSON-RPC 2.0 (`initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`) with concurrent `Task.Run` request execution and `SemaphoreSlim(1, 1)` stdout serialization so long-running `extract-code` or `build` calls never block `ping` health checks.
-* **`McpToolDefinitions`:** Combines the **29 engine-agnostic Core & Vision tools** with every `PlatformToolDefinition` discovered from `IEnumerable<IPlatformToolProvider>` (such as `unity-add-reference`).
+* **`McpToolDefinitions`:** Combines the **37 engine-agnostic Core, Asset Synthesis & Vision tools** with every `PlatformToolDefinition` discovered from `IEnumerable<IPlatformToolProvider>` (such as `unity-add-reference`).
 * **Parameter Ergonomics:** Accepts both `camelCase` (`targetPath`, `runnerPath`, `moduleName`) and `snake_case` (`target_path`, `runner_path`, `module_name`) parameters seamlessly.
 
 ---
@@ -53,9 +54,19 @@ Adding a new target platform in future phases (e.g., `services.AddUnityIl2CppPla
 | `build` | `projectFilePath`, `configuration?` | Compiles/packages the mod project and returns structured diagnostics + resolution hints. |
 | `logs` | `logFilePath?`, `targetPath?`, `maxLines?`, `minLevel?` | Reads and filters structured runtime logs via `IRuntimeLogCapability` or generic log tailing. |
 
-*(Note: 14 offline tools above + 15 live Vision & Control Mapping tools below = 29 core tools + dynamic platform tools.)*
+*(Note: 14 offline tools above + 6 Asset Synthesis tools + 17 live Vision & Control Mapping tools below = 37 core tools + dynamic platform tools.)*
 
-### B. 2-Tier Live Vision & 3-Channel Control Mapping Tools (15 Tools)
+### B. Controlled 2D Asset Synthesis & Mod Baking Tools (6 Tools)
+| Tool | Primary Parameters | Purpose |
+|---|---|---|
+| `analyze-asset-style` | `styleId`, `mode` (`Vanilla`/`Custom`/`Free`), `referenceImagePaths[]`, `sampleAssetName?`, `targetPath?` | Analyzes extracted vanilla/custom references + engine metadata into Zone 3 `styles/<styleId>.json`. |
+| `manage-asset-profile` | `action` (`get`/`upsert`), `archetypeId?`, `kind?`, `compositeLayers?`, `sampleAssetNameForSpec?` | Reads or updates per-game archetypes, layer compositing recipes, and injection notes in `asset_profile.json`. |
+| `prepare-asset-brief` | `assetId`, `subjectPrompt`, `mode`, `intent?`, `styleId?`, `archetypeId?`, `templateImagePath?` | Enforces style guardrails, selects optimal chroma-key color, creates staging job, and outputs synthesis brief. |
+| `ingest-asset-candidate` | `jobId`, `rawCandidatePaths[]`, `backgroundRemovalOverride?`, `targetPath?` | Normalizes raw PNG/SVG candidates (chroma-key + defringe + ONNX fallback + layers/derived maps), writes `qc_report.json` & `comparison_sheet.png`. |
+| `review-asset-job` | `jobId`, `reviewMode?` (`auto`/`studio`/`chat`), `decision?`, `candidateId?`, `notes?` | Opens Studio's visual review card if open (else chat inspection) and records approval/regeneration/rejection. |
+| `promote-asset` | `jobId`, `modProjectOrDirectory`, `candidateId?`, `injectionMode?`, `replaceTargetAssetName?` | Enforces technical QC gate and bakes approved asset + manifest + `AssetLoader.cs` into Zone 2 mod. |
+
+### C. 2-Tier Live Vision & 3-Channel Control Mapping Tools (17 Tools)
 | Tool | Primary Parameters | Purpose |
 |---|---|---|
 | `game-launch` | `targetPath?`, `runnerPath?`, `extraArguments?`, `waitForLog?`, `stabilityTimeoutSeconds?` | Directly launches and embeds any PC game or Emulator + ROM inside `Candied.Studio` (no pre-registration allowlist required). |

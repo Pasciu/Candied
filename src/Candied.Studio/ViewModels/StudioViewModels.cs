@@ -274,3 +274,10 @@ public sealed record ControlActionItemViewModel(
         };
     }
 }
+
+public sealed record VisualReviewChoiceItemViewModel(
+    string Id,
+    string Label,
+    bool IsPrimary,
+    bool IsDestructive
+);

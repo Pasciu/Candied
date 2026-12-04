@@ -29,6 +29,7 @@ internal sealed class UnityMonoTargetPlatform : ITargetPlatform
     private readonly BepInEx5EnvironmentSetupCapability _environmentSetup;
     private readonly ILSpyCodeKnowledgeCapability _codeKnowledge;
     private readonly BepInEx5ModWorkspaceCapability _modWorkspace;
+    private readonly UnityMonoAssetIntegrationCapability _assetIntegration;
 
     public UnityMonoTargetPlatform(
         IUnitySharedInspector sharedInspector,
@@ -38,6 +39,7 @@ internal sealed class UnityMonoTargetPlatform : ITargetPlatform
         BepInEx5EnvironmentSetupCapability environmentSetup,
         ILSpyCodeKnowledgeCapability codeKnowledge,
         BepInEx5ModWorkspaceCapability modWorkspace,
+        UnityMonoAssetIntegrationCapability assetIntegration,
         IGameControlProfileStore? controlProfileStore = null)
     {
         _sharedInspector = sharedInspector;
@@ -47,6 +49,7 @@ internal sealed class UnityMonoTargetPlatform : ITargetPlatform
         _environmentSetup = environmentSetup;
         _codeKnowledge = codeKnowledge;
         _modWorkspace = modWorkspace;
+        _assetIntegration = assetIntegration;
         _controlProfileStore = controlProfileStore;
     }
 
@@ -57,6 +60,7 @@ internal sealed class UnityMonoTargetPlatform : ITargetPlatform
     public IEnvironmentSetupCapability? EnvironmentSetup => _environmentSetup;
     public ICodeKnowledgeCapability? CodeKnowledge => _codeKnowledge;
     public IAssetPipelineCapability? AssetPipeline => _assetPipeline;
+    public IAssetIntegrationCapability? AssetIntegration => _assetIntegration;
     public IModWorkspaceCapability? ModWorkspace => _modWorkspace;
     public IRuntimeLogCapability? RuntimeLogs => _logReader;
 
@@ -177,6 +181,7 @@ internal sealed class UnityMonoTargetPlatform : ITargetPlatform
             PlatformCapability.EnvironmentSetup,
             PlatformCapability.CodeKnowledge,
             PlatformCapability.AssetPipeline,
+            PlatformCapability.AssetIntegration,
             PlatformCapability.ModWorkspace,
             PlatformCapability.RuntimeLogs,
             PlatformCapability.InputProfileExtraction,

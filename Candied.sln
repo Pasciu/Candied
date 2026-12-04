@@ -35,6 +35,8 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "VisionSensors", "VisionSens
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Candied.VisionSensors.UnityMono", "src\VisionSensors\Candied.VisionSensors.UnityMono\Candied.VisionSensors.UnityMono.csproj", "{735DDE79-5D59-4146-A1D1-40C5B9EE343E}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Candied.Assets", "src\Candied.Assets\Candied.Assets.csproj", "{2B8B3127-3430-450F-9B8A-598C0ACCF550}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -189,6 +191,18 @@ Global
 		{735DDE79-5D59-4146-A1D1-40C5B9EE343E}.Release|x64.Build.0 = Release|Any CPU
 		{735DDE79-5D59-4146-A1D1-40C5B9EE343E}.Release|x86.ActiveCfg = Release|Any CPU
 		{735DDE79-5D59-4146-A1D1-40C5B9EE343E}.Release|x86.Build.0 = Release|Any CPU
+		{2B8B3127-3430-450F-9B8A-598C0ACCF550}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{2B8B3127-3430-450F-9B8A-598C0ACCF550}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{2B8B3127-3430-450F-9B8A-598C0ACCF550}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{2B8B3127-3430-450F-9B8A-598C0ACCF550}.Debug|x64.Build.0 = Debug|Any CPU
+		{2B8B3127-3430-450F-9B8A-598C0ACCF550}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{2B8B3127-3430-450F-9B8A-598C0ACCF550}.Debug|x86.Build.0 = Debug|Any CPU
+		{2B8B3127-3430-450F-9B8A-598C0ACCF550}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{2B8B3127-3430-450F-9B8A-598C0ACCF550}.Release|Any CPU.Build.0 = Release|Any CPU
+		{2B8B3127-3430-450F-9B8A-598C0ACCF550}.Release|x64.ActiveCfg = Release|Any CPU
+		{2B8B3127-3430-450F-9B8A-598C0ACCF550}.Release|x64.Build.0 = Release|Any CPU
+		{2B8B3127-3430-450F-9B8A-598C0ACCF550}.Release|x86.ActiveCfg = Release|Any CPU
+		{2B8B3127-3430-450F-9B8A-598C0ACCF550}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -208,5 +222,6 @@ Global
 		{E43AE3EC-CC32-42C2-94DB-F9F3C5BD00FB} = {82099983-647E-F067-E69A-CD800643A918}
 		{FD3BE56A-449E-0B34-0362-70EEC294308D} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{735DDE79-5D59-4146-A1D1-40C5B9EE343E} = {FD3BE56A-449E-0B34-0362-70EEC294308D}
+		{2B8B3127-3430-450F-9B8A-598C0ACCF550} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 	EndGlobalSection
 EndGlobal

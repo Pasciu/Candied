@@ -27,6 +27,7 @@
     <ProjectReference Include="..\..\src\Candied.Vision.Protocol\Candied.Vision.Protocol.csproj" />
     <ProjectReference Include="..\..\src\Candied.Vision\Candied.Vision.csproj" />
     <ProjectReference Include="..\..\src\Candied.Infrastructure\Candied.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\src\Candied.Assets\Candied.Assets.csproj" />
     <ProjectReference Include="..\..\src\Platforms\Candied.Platforms.Unity.Shared\Candied.Platforms.Unity.Shared.csproj" />
     <ProjectReference Include="..\..\src\Platforms\Candied.Platforms.Unity.Mono\Candied.Platforms.Unity.Mono.csproj" />
     <ProjectReference Include="..\..\src\Candied.Agent\Candied.Agent.csproj" />

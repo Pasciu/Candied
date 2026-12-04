@@ -10,6 +10,12 @@ public enum VisionTier
     SensorBridge
 }
 
+public enum InputOwnershipMode
+{
+    Human,
+    Agent
+}
+
 public sealed record VisionFrame(
     byte[] PngBytes,
     bool IsUniform,
@@ -91,7 +97,8 @@ public sealed record StudioStatusInfo(
     int TargetWidth = 1920,
     int TargetHeight = 1080,
     int PanelWidth = 0,
-    int PanelHeight = 0
+    int PanelHeight = 0,
+    InputOwnershipMode InputMode = InputOwnershipMode.Human
 );
 
 public sealed record RecentTargetEntry(
@@ -107,15 +114,17 @@ public enum HumanTaskOutcomeStatus
     Completed,
     ProblemReported,
     Cancelled,
-    TimedOut
+    TimedOut,
+    Waiting
 }
 
 public sealed record HumanTaskRequest(
     string Title,
     string Instructions,
     IReadOnlyList<string>? Checklist = null,
-    int TimeoutSeconds = 300,
-    bool AutoCaptureOnComplete = true
+    int TimeoutSeconds = 90,
+    bool AutoCaptureOnComplete = true,
+    string? RequestId = null
 );
 
 public sealed record HumanTaskResult(
@@ -123,7 +132,8 @@ public sealed record HumanTaskResult(
     string? UserNotes,
     IReadOnlyList<byte[]> CapturedScreenshotsPng,
     VisionTier ActiveVisionTier,
-    long ElapsedMs
+    long ElapsedMs,
+    string? RequestId = null
 );
 
 public enum ClipCaptureMode
@@ -152,4 +162,38 @@ public sealed record ClipCaptureResult(
     int Height,
     VisionTier SourceTier,
     long SpanMs
+);
+
+public enum VisualReviewOutcomeStatus
+{
+    Selected,
+    Cancelled,
+    TimedOut,
+    Waiting
+}
+
+public sealed record VisualReviewChoice(
+    string Id,
+    string Label,
+    bool IsPrimary = false,
+    bool IsDestructive = false
+);
+
+public sealed record VisualReviewRequest(
+    string Title,
+    string Instructions,
+    IReadOnlyList<string>? SummaryLines,
+    byte[] PreviewImagePng,
+    IReadOnlyList<VisualReviewChoice> Choices,
+    int TimeoutSeconds = 90,
+    string? ReviewId = null
+);
+
+public sealed record VisualReviewResult(
+    VisualReviewOutcomeStatus Status,
+    string? SelectedChoiceId,
+    string? SelectedChoiceLabel,
+    string? UserNotes,
+    long ElapsedMs,
+    string? ReviewId = null
 );

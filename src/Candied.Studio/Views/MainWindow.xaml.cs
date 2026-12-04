@@ -6,6 +6,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Threading;
 using Candied.Studio.Native;
 using Candied.Studio.Services;
 using Candied.Studio.ViewModels;
@@ -16,6 +17,9 @@ namespace Candied.Studio.Views;
 public partial class MainWindow : Window
 {
     private readonly MainWindowViewModel _viewModel;
+    private readonly CtrlAltReleaseChordDetector _releaseChordDetector = new();
+    private readonly ScreenshotHotkeyDetector _screenshotHotkeyDetector = new();
+    private readonly DispatcherTimer _releaseChordTimer;
     private bool _logScrollPending;
 
     public MainWindow(MainWindowViewModel viewModel)
@@ -44,12 +48,36 @@ public partial class MainWindow : Window
 
         _viewModel.ViewportPresetChanged += OnViewportPresetOrSidebarChanged;
         _viewModel.RequestFocusFeedbackInput += FocusFeedbackNotesBox;
+        _viewModel.RequestGameStageFocusChange += OnRequestGameStageFocusChange;
 
+        GameHwndHost.IsAgentModeFunc = () => _viewModel.IsAgentMode;
         GameHwndHost.HostResized += (pxW, pxH) => _viewModel.OnHostResized(pxW, pxH);
         GameHwndHost.HostClicked += () =>
         {
+            if (_viewModel.IsAgentMode)
+            {
+                return;
+            }
+
             Keyboard.ClearFocus();
-            Win32Native.EnsureWindowActiveWithoutStealingCursor(_viewModel.EmbeddedTargetHwnd);
+            _viewModel.SetGameStageFocused(true);
+            FocusGameWindow();
+        };
+
+        _releaseChordTimer = new DispatcherTimer(DispatcherPriority.Input)
+        {
+            Interval = TimeSpan.FromMilliseconds(30)
+        };
+        _releaseChordTimer.Tick += OnReleaseChordTimerTick;
+        _releaseChordTimer.Start();
+
+        Activated += (_, _) => _viewModel.SetStudioForeground(true);
+        Deactivated += (_, _) =>
+        {
+            _releaseChordDetector.Reset();
+            _screenshotHotkeyDetector.Reset();
+            _viewModel.SetStudioForeground(false);
+            ReleaseGameFocusToStudio();
         };
 
         // Reclaim Win32 keyboard focus from any embedded WS_CHILD window whenever the user clicks a WPF TextBox!
@@ -121,9 +149,87 @@ public partial class MainWindow : Window
 
     private void OnAnyPreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
-        if (e.OriginalSource is DependencyObject dep && FindAncestorTextBox(dep) is TextBox textBox)
+        if (e.OriginalSource is DependencyObject dep)
         {
-            ReclaimWpfKeyboardFocus(textBox);
+            if (_viewModel.IsGameStageFocused)
+            {
+                _viewModel.SetGameStageFocused(false);
+                ReleaseGameFocusToStudio();
+            }
+
+            if (FindAncestorTextBox(dep) is TextBox textBox)
+            {
+                ReclaimWpfKeyboardFocus(textBox);
+            }
+        }
+    }
+
+    private void OnRequestGameStageFocusChange(bool shouldFocusGame)
+    {
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(new Action(() => OnRequestGameStageFocusChange(shouldFocusGame)));
+            return;
+        }
+
+        if (shouldFocusGame)
+        {
+            FocusGameWindow();
+        }
+        else
+        {
+            ReleaseGameFocusToStudio();
+        }
+    }
+
+    private void FocusGameWindow()
+    {
+        IntPtr studioHwnd = new WindowInteropHelper(this).Handle;
+        IntPtr childHwnd = _viewModel.EmbeddedTargetHwnd;
+        if (childHwnd != IntPtr.Zero)
+        {
+            Win32Native.FocusEmbeddedChildWindow(studioHwnd, childHwnd);
+        }
+    }
+
+    private void ReleaseGameFocusToStudio()
+    {
+        IntPtr studioHwnd = new WindowInteropHelper(this).Handle;
+        IntPtr childHwnd = _viewModel.EmbeddedTargetHwnd;
+        Win32Native.ReleaseGameFocusToStudio(studioHwnd, childHwnd, _viewModel.IsAgentMode);
+    }
+
+    private void OnReleaseChordTimerTick(object? sender, EventArgs e)
+    {
+        if (_viewModel.IsRunning && _viewModel.IsStudioForeground)
+        {
+            bool f12Down = Win32Native.IsKeyPressedAsync(Win32Native.VK_F12);
+            if (_screenshotHotkeyDetector.Update(f12Down, Environment.TickCount64))
+            {
+                _ = _viewModel.CaptureQuickScreenshotAsync();
+            }
+        }
+        else
+        {
+            _screenshotHotkeyDetector.Reset();
+        }
+
+        if (!_viewModel.IsRunning || !_viewModel.IsHumanMode || !_viewModel.IsGameStageFocused || !_viewModel.IsStudioForeground)
+        {
+            _releaseChordDetector.Reset();
+            return;
+        }
+
+        bool leftCtrl = Win32Native.IsKeyPressedAsync(Win32Native.VK_LCONTROL);
+        bool leftAlt = Win32Native.IsKeyPressedAsync(Win32Native.VK_LMENU);
+        bool rightAlt = Win32Native.IsKeyPressedAsync(Win32Native.VK_RMENU);
+        bool otherKey = Win32Native.IsAnyNonCtrlAltKeyPressedAsync();
+
+        if (_releaseChordDetector.Update(leftCtrl, leftAlt, rightAlt, otherKey))
+        {
+            _viewModel.SetGameStageFocused(false);
+            ReleaseGameFocusToStudio();
+            _viewModel.StatusText = "Cursore liberato verso Candied Studio (clicca sul gioco per rientrare)";
         }
     }
 
@@ -316,6 +422,7 @@ public partial class MainWindow : Window
 
     private void OnWindowClosed(object? sender, EventArgs e)
     {
+        _releaseChordTimer.Stop();
         _ = _viewModel.StopTargetAsync();
     }
 }

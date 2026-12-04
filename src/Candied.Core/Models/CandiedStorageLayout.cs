@@ -15,6 +15,12 @@ public sealed record CandiedStorageLayout(string WorkspaceRoot)
     public string GetLoaderCacheDir(string loaderId) =>
         Combine(CacheRoot, Sanitize(loaderId));
 
+    public string GetModelCacheDir() =>
+        Combine(CacheRoot, "models");
+
+    public string GetToolCacheDir(string toolId) =>
+        Combine(CacheRoot, "tools", Sanitize(toolId));
+
     public string GetTargetArtifactsDir(string targetName) =>
         Combine(CandiedRoot, "games", Sanitize(targetName));
 
@@ -43,6 +49,21 @@ public sealed record CandiedStorageLayout(string WorkspaceRoot)
 
     public string GetControlProfilePath(string targetName) =>
         Combine(GetTargetArtifactsDir(targetName), "controls.json");
+
+    public string GetAssetProfilePath(string targetName) =>
+        Combine(GetTargetArtifactsDir(targetName), "asset_profile.json");
+
+    public string GetStylesDir(string targetName) =>
+        Combine(GetTargetArtifactsDir(targetName), "styles");
+
+    public string GetStyleProfilePath(string targetName, string styleId) =>
+        Combine(GetStylesDir(targetName), $"{Sanitize(styleId)}.json");
+
+    public string GetGeneratedAssetsDir(string targetName) =>
+        Combine(GetTargetArtifactsDir(targetName), "generated");
+
+    public string GetAssetJobDir(string targetName, string jobId) =>
+        Combine(GetGeneratedAssetsDir(targetName), Sanitize(jobId));
 
     public string GetScreenshotsDir(string targetName) =>
         Combine(GetTargetArtifactsDir(targetName), "screenshots");

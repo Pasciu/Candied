@@ -46,18 +46,61 @@ public sealed class StudioUnitTests
         Assert.NotEqual(0, newStyle & Win32Native.WS_CLIPCHILDREN);
         Assert.NotEqual(0, newStyle & Win32Native.WS_CLIPSIBLINGS);
 
-        int originalExStyle = Win32Native.WS_EX_DLGMODALFRAME | Win32Native.WS_EX_WINDOWEDGE
+        int originalExStyle = Win32Native.WS_EX_TOPMOST | Win32Native.WS_EX_DLGMODALFRAME | Win32Native.WS_EX_WINDOWEDGE
             | Win32Native.WS_EX_CLIENTEDGE | Win32Native.WS_EX_STATICEDGE
             | Win32Native.WS_EX_APPWINDOW | Win32Native.WS_EX_TOOLWINDOW;
 
         int newExStyle = embedder.CalculateChildExtendedWindowStyle(originalExStyle);
 
+        Assert.Equal(0, newExStyle & Win32Native.WS_EX_TOPMOST);
         Assert.Equal(0, newExStyle & Win32Native.WS_EX_DLGMODALFRAME);
         Assert.Equal(0, newExStyle & Win32Native.WS_EX_WINDOWEDGE);
         Assert.Equal(0, newExStyle & Win32Native.WS_EX_CLIENTEDGE);
         Assert.Equal(0, newExStyle & Win32Native.WS_EX_STATICEDGE);
         Assert.Equal(0, newExStyle & Win32Native.WS_EX_APPWINDOW);
         Assert.Equal(0, newExStyle & Win32Native.WS_EX_TOOLWINDOW);
+    }
+
+    [Fact]
+    public void Win32WindowEmbedder_EmbedWindow_ConvertsTopMostPopupIntoEmbeddedChild()
+    {
+        IntPtr parentHwnd = Win32Native.CreateWindowEx(
+            0,
+            "STATIC",
+            "CandiedTestParent",
+            Win32Native.WS_POPUP | Win32Native.WS_CLIPCHILDREN,
+            0, 0, 800, 600,
+            IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+
+        IntPtr childHwnd = Win32Native.CreateWindowEx(
+            Win32Native.WS_EX_TOPMOST | Win32Native.WS_EX_APPWINDOW,
+            "STATIC",
+            "CandiedTestChildPopup",
+            Win32Native.WS_POPUP | Win32Native.WS_CAPTION,
+            0, 0, 1920, 1080,
+            IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+
+        Assert.NotEqual(IntPtr.Zero, parentHwnd);
+        Assert.NotEqual(IntPtr.Zero, childHwnd);
+
+        try
+        {
+            var embedder = new Win32WindowEmbedder();
+            bool ok = embedder.EmbedWindow(childHwnd, parentHwnd, 800, 600);
+            Assert.True(ok);
+
+            Assert.Equal(parentHwnd, Win32Native.GetAncestor(childHwnd, Win32Native.GA_PARENT));
+            int style = Win32Native.GetWindowStyleInt(childHwnd, Win32Native.GWL_STYLE);
+            int exStyle = Win32Native.GetWindowStyleInt(childHwnd, Win32Native.GWL_EXSTYLE);
+            Assert.NotEqual(0, style & Win32Native.WS_CHILD);
+            Assert.Equal(0, style & Win32Native.WS_POPUP);
+            Assert.Equal(0, exStyle & Win32Native.WS_EX_TOPMOST);
+        }
+        finally
+        {
+            Win32Native.DestroyWindow(childHwnd);
+            Win32Native.DestroyWindow(parentHwnd);
+        }
     }
 
     [Fact]
@@ -583,6 +626,54 @@ public sealed class StudioUnitTests
         Assert.Equal(4, sampled.Count);
         Assert.StartsWith("#1 ", sampled[0].Label, StringComparison.Ordinal);
         Assert.EndsWith("0.0S", sampled[^1].Label, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(1264.0, 564.0)]
+    [InlineData(949.0, 531.0)]
+    public void ViewportCalculator_150PercentDpi_SidebarToggleMaintainsExactEven16By9Pixels(
+        double availDipW,
+        double availDipH)
+    {
+        const double dpiScale = 1.5;
+        var (dipW, dipH, pxW, pxH) = ViewportCalculator.CalculateStageViewport(
+            availDipW,
+            availDipH,
+            dpiScale,
+            dpiScale,
+            "auto_16_9",
+            1920,
+            1080);
+
+        Assert.Equal(0, pxW & 1);
+        Assert.Equal(0, pxH & 1);
+        Assert.InRange(Math.Abs(((double)pxW / pxH) - (16.0 / 9.0)), 0.0, 0.02);
+        Assert.Equal(pxW / dpiScale, dipW, 5);
+        Assert.Equal(pxH / dpiScale, dipH, 5);
+    }
+
+    [Fact]
+    public void NativeViewportShim_Binaries_ExistAndAreValidPeForBothArchitectures()
+    {
+        string? shim64 = Win32ProcessLauncher.ResolveNativeShimBinary("Candied.ViewportShim64.dll");
+        string? shim32 = Win32ProcessLauncher.ResolveNativeShimBinary("Candied.ViewportShim32.dll");
+
+        Assert.False(string.IsNullOrWhiteSpace(shim64));
+        Assert.False(string.IsNullOrWhiteSpace(shim32));
+        Assert.True(File.Exists(shim64));
+        Assert.True(File.Exists(shim32));
+
+        var info64 = new FileInfo(shim64!);
+        var info32 = new FileInfo(shim32!);
+        Assert.True(info64.Length > 16 * 1024);
+        Assert.True(info32.Length > 16 * 1024);
+
+        byte[] header64 = File.ReadAllBytes(shim64!);
+        byte[] header32 = File.ReadAllBytes(shim32!);
+        Assert.Equal((byte)'M', header64[0]);
+        Assert.Equal((byte)'Z', header64[1]);
+        Assert.Equal((byte)'M', header32[0]);
+        Assert.Equal((byte)'Z', header32[1]);
     }
 
     private sealed class RecordingSensorClient : IVisionSensorClient

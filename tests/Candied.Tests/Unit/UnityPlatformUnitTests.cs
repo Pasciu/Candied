@@ -223,4 +223,41 @@ public sealed class UnityPlatformUnitTests
         Assert.Contains("[Logging.Disk]" + Environment.NewLine + "WriteUnityLog = true" + Environment.NewLine + "AppendLog = false" + Environment.NewLine + "Enabled = true", updated, StringComparison.Ordinal);
         Assert.Contains("ApplyRuntimePatches = true", updated, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void GeneratedModCsproj_And_AssetLoader_IsolateAnalyzersAndSanitizeClonedMaterials()
+    {
+        var target = new Candied.Core.Models.TargetDescriptor(
+            new Candied.Primitives.TargetId("sample"),
+            "SampleGame",
+            @"C:\Games\SampleGame",
+            null,
+            "unity.mono",
+            "Unity (Mono)",
+            "x64",
+            "6000.0.0f1",
+            "netstandard2.1",
+            new Candied.Core.Models.ModLoaderStatus(false, "BepInEx", null, null),
+            Array.Empty<Candied.Core.Models.PlatformCapability>(),
+            new[] { new Candied.Core.Models.DiscoveredCodeModule("Assembly-CSharp", @"C:\Games\SampleGame\SampleGame_Data\Managed\Assembly-CSharp.dll", 1024, Candied.Core.Models.CodeModuleTier.CoreLogic, "Primary game module", false) },
+            new Dictionary<string, string>(),
+            Array.Empty<string>());
+
+        var spec = new Candied.Core.Models.ModScaffoldSpec(
+            "SampleMod",
+            new Candied.Primitives.ModId("com.author.sample"),
+            "1.0.0",
+            @"C:\Work\mods\SampleMod",
+            target,
+            IncludeAssetPipeline: true);
+
+        string csproj = UnityMonoTemplateRenderers.RenderCsproj(spec);
+        Assert.Contains("<TreatWarningsAsErrors>false</TreatWarningsAsErrors>", csproj, StringComparison.Ordinal);
+        Assert.Contains("<EnforceCodeStyleInBuild>false</EnforceCodeStyleInBuild>", csproj, StringComparison.Ordinal);
+
+        string loaderCs = UnityMonoTemplateRenderers.RenderAssetLoader(spec);
+        Assert.Contains("SanitizeClonedTemplateMaterial", loaderCs, StringComparison.Ordinal);
+        Assert.Contains("_src.AsSpan(_pos, 4)", loaderCs, StringComparison.Ordinal);
+        Assert.DoesNotContain("_src.Substring(_pos, 4)", loaderCs, StringComparison.Ordinal);
+    }
 }

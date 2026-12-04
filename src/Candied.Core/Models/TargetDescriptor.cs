@@ -8,6 +8,7 @@ public enum PlatformCapability
     EnvironmentSetup,
     CodeKnowledge,
     AssetPipeline,
+    AssetIntegration,
     ModWorkspace,
     RuntimeLogs,
     InputProfileExtraction,

@@ -40,6 +40,7 @@ internal sealed class TargetHostController : ITargetHostController
     private int _lastPanelHeight;
     private int _lastTargetWidth;
     private int _lastTargetHeight;
+    private int _lastInputFlags = InputOwnershipPolicy.ShimFlagHumanActive;
 
     public WindowLaunchSpec? ActiveSpec => _activeSpec;
     public string? CurrentTargetPath => _activeSpec?.TargetPath;
@@ -212,6 +213,7 @@ internal sealed class TargetHostController : ITargetHostController
 
             _process = launchRes.Process;
             _shimSession = launchRes.ShimSession;
+            _shimSession?.UpdateInputFlags(_lastInputFlags);
             _process.EnableRaisingEvents = true;
             _process.Exited += OnProcessExited;
 
@@ -246,7 +248,7 @@ internal sealed class TargetHostController : ITargetHostController
                 if (dxgiMatch != IntPtr.Zero)
                 {
                     discoveredHwnd = dxgiMatch;
-                    isNativeChild = Win32Native.GetParent(dxgiMatch) == containerHwnd;
+                    isNativeChild = Win32Native.GetAncestor(dxgiMatch, Win32Native.GA_PARENT) == containerHwnd;
                     break;
                 }
 
@@ -255,7 +257,7 @@ internal sealed class TargetHostController : ITargetHostController
                 if (procMatch != IntPtr.Zero)
                 {
                     discoveredHwnd = procMatch;
-                    isNativeChild = Win32Native.GetParent(procMatch) == containerHwnd;
+                    isNativeChild = Win32Native.GetAncestor(procMatch, Win32Native.GA_PARENT) == containerHwnd;
                     break;
                 }
 
@@ -396,6 +398,13 @@ internal sealed class TargetHostController : ITargetHostController
         }
     }
 
+    public void UpdateInputState(InputOwnershipMode mode, bool isStudioForeground, bool isStageFocused)
+    {
+        int flags = InputOwnershipPolicy.ComputeShimInputFlags(mode, isStudioForeground, isStageFocused);
+        _lastInputFlags = flags;
+        _shimSession?.UpdateInputFlags(flags);
+    }
+
     public void Resize(int containerPixelWidth, int containerPixelHeight)
     {
         Resize(containerPixelWidth, containerPixelHeight, 0, 0);
@@ -510,11 +519,18 @@ internal sealed class TargetHostController : ITargetHostController
                 };
             }
 
+            bool useSynthKey = _shimSession is { IsShimActive: true, IsSubclassed: true };
             bool ok = action switch
             {
-                "down" => Win32Native.SendKeyState(EmbeddedTargetHwnd, vk, isDown: true),
-                "up" => Win32Native.SendKeyState(EmbeddedTargetHwnd, vk, isDown: false),
-                _ => Win32Native.SendKeyTap(EmbeddedTargetHwnd, vk, Math.Max(30, request.HoldFrames * 16))
+                "down" => useSynthKey
+                    ? Win32Native.SendSyntheticVirtualKeyState(EmbeddedTargetHwnd, vk, isDown: true)
+                    : Win32Native.SendKeyState(EmbeddedTargetHwnd, vk, isDown: true),
+                "up" => useSynthKey
+                    ? Win32Native.SendSyntheticVirtualKeyState(EmbeddedTargetHwnd, vk, isDown: false)
+                    : Win32Native.SendKeyState(EmbeddedTargetHwnd, vk, isDown: false),
+                _ => useSynthKey
+                    ? Win32Native.SendSyntheticVirtualKeyTap(EmbeddedTargetHwnd, vk, Math.Max(30, request.HoldFrames * 16))
+                    : Win32Native.SendKeyTap(EmbeddedTargetHwnd, vk, Math.Max(30, request.HoldFrames * 16))
             };
 
             return new VisionInputResponse
@@ -539,11 +555,18 @@ internal sealed class TargetHostController : ITargetHostController
                 };
             }
 
+            bool useSynthKey = _shimSession is { IsShimActive: true, IsSubclassed: true };
             bool ok = action switch
             {
-                "down" => Win32Native.SendKeyState(EmbeddedTargetHwnd, vk, isDown: true),
-                "up" => Win32Native.SendKeyState(EmbeddedTargetHwnd, vk, isDown: false),
-                _ => Win32Native.SendKeyTap(EmbeddedTargetHwnd, vk, Math.Max(30, request.HoldFrames * 16))
+                "down" => useSynthKey
+                    ? Win32Native.SendSyntheticVirtualKeyState(EmbeddedTargetHwnd, vk, isDown: true)
+                    : Win32Native.SendKeyState(EmbeddedTargetHwnd, vk, isDown: true),
+                "up" => useSynthKey
+                    ? Win32Native.SendSyntheticVirtualKeyState(EmbeddedTargetHwnd, vk, isDown: false)
+                    : Win32Native.SendKeyState(EmbeddedTargetHwnd, vk, isDown: false),
+                _ => useSynthKey
+                    ? Win32Native.SendSyntheticVirtualKeyTap(EmbeddedTargetHwnd, vk, Math.Max(30, request.HoldFrames * 16))
+                    : Win32Native.SendKeyTap(EmbeddedTargetHwnd, vk, Math.Max(30, request.HoldFrames * 16))
             };
 
             return new VisionInputResponse
@@ -791,7 +814,7 @@ internal sealed class TargetHostController : ITargetHostController
             {
                 while (!token.IsCancellationRequested && IsRunning)
                 {
-                    await Task.Delay(1200, token).ConfigureAwait(false);
+                    await Task.Delay(400, token).ConfigureAwait(false);
                     if (token.IsCancellationRequested || !IsRunning || _isUserResizing)
                     {
                         continue;
@@ -845,9 +868,13 @@ internal sealed class TargetHostController : ITargetHostController
             LogReceived?.Invoke($"[Host] Finestra grafica GPU promossa (HWND {promoted}).");
         }
 
-        // Only re-embed if an external engine forcibly stripped WS_CHILD; otherwise only gently sync size.
-        int style = Win32Native.GetWindowLongPtr(child, Win32Native.GWL_STYLE).ToInt32();
-        if ((style & Win32Native.WS_CHILD) == 0 || Win32Native.GetParent(child) != parent)
+        // Only re-embed if an external engine forcibly stripped WS_CHILD, re-added WS_POPUP/WS_EX_TOPMOST, or detached from parent.
+        int style = Win32Native.GetWindowStyleInt(child, Win32Native.GWL_STYLE);
+        int exStyle = Win32Native.GetWindowStyleInt(child, Win32Native.GWL_EXSTYLE);
+        if ((style & Win32Native.WS_CHILD) == 0 ||
+            (style & Win32Native.WS_POPUP) != 0 ||
+            (exStyle & Win32Native.WS_EX_TOPMOST) != 0 ||
+            Win32Native.GetAncestor(child, Win32Native.GA_PARENT) != parent)
         {
             _ = _embedder.EmbedWindow(child, parent, targetW, targetH);
             return;
@@ -887,7 +914,7 @@ internal sealed class TargetHostController : ITargetHostController
             return IntPtr.Zero;
         }
 
-        if (Win32Native.GetParent(dxgi) == containerHwnd)
+        if (Win32Native.GetAncestor(dxgi, Win32Native.GA_PARENT) == containerHwnd)
         {
             return dxgi;
         }

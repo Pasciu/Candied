@@ -26,6 +26,7 @@ public interface ITargetPlatform
     IEnvironmentSetupCapability? EnvironmentSetup { get; }
     ICodeKnowledgeCapability? CodeKnowledge { get; }
     IAssetPipelineCapability? AssetPipeline { get; }
+    IAssetIntegrationCapability? AssetIntegration { get; }
     IModWorkspaceCapability? ModWorkspace { get; }
     IRuntimeLogCapability? RuntimeLogs { get; }
 }
@@ -66,6 +67,20 @@ public interface IAssetPipelineCapability
         TargetDescriptor target,
         AssetExtractionFilter filter,
         string outputDirectory,
+        CancellationToken ct = default);
+}
+
+public interface IAssetIntegrationCapability
+{
+    Task<Result<AssetInspectionSpec, AssetSynthesisError>> InspectAssetTechnicalSpecAsync(
+        TargetDescriptor target,
+        string assetNameOrPattern,
+        string? assetType = null,
+        long? assetKey = null,
+        CancellationToken ct = default);
+
+    Task<Result<AssetBakeReport, AssetSynthesisError>> BakeAssetIntoModAsync(
+        AssetBakeRequest request,
         CancellationToken ct = default);
 }
 

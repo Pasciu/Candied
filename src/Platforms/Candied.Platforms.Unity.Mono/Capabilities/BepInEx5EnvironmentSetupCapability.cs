@@ -16,7 +16,7 @@ namespace Candied.Platforms.Unity.Mono.Capabilities;
 
 internal sealed class BepInEx5EnvironmentSetupCapability : IEnvironmentSetupCapability
 {
-    private const string DefaultBepInExVersion = "5.4.23.2";
+    private const string DefaultBepInExVersion = "5.4.23.6";
     private const string ManifestFileName = ".candied_manifest.json";
 
     private static readonly JsonSerializerOptions JsonOptions = new()

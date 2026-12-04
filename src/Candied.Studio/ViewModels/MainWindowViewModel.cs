@@ -56,7 +56,9 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     private string _visionStatusText = "Inattivo";
     private string _visionCapabilitiesText = string.Empty;
     private bool _isSensorConnected;
-    private bool _isVirtualMouseIsolated;
+    private InputOwnershipMode _inputMode = InputOwnershipMode.Human;
+    private bool _isGameStageFocused;
+    private bool _isStudioForeground = true;
     private List<string> _activeCapabilities = new();
 
     private bool _hasScreenshot;
@@ -90,20 +92,40 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     private int _lastSyncedSensorHeight;
 
     private bool _isHumanTaskActive;
+    private string? _activeHumanTaskId;
+    private System.Diagnostics.Stopwatch? _humanTaskStopwatch;
     private string _humanTaskTitle = string.Empty;
     private string _humanTaskInstructions = string.Empty;
     private string _humanTaskChecklistText = string.Empty;
     private string _humanTaskNotes = string.Empty;
     private string _feedbackConfirmationText = string.Empty;
     private readonly List<byte[]> _humanTaskEvidence = new();
-    private TaskCompletionSource<(HumanTaskOutcomeStatus Status, string? Notes, List<byte[]> Screenshots)>? _humanTaskTcs;
+    private TaskCompletionSource<HumanTaskResult>? _humanTaskTcs;
     private bool _humanTaskAutoCaptureOnComplete = true;
+    private readonly Dictionary<string, HumanTaskResult> _completedHumanTasks = new(StringComparer.Ordinal);
+    private readonly List<string> _completedHumanTaskOrder = new();
+    private readonly object _humanTaskLock = new();
+    private bool _isQuickScreenshotInFlight;
+
+    private bool _isVisualReviewActive;
+    private string? _activeVisualReviewId;
+    private System.Diagnostics.Stopwatch? _visualReviewStopwatch;
+    private string _visualReviewTitle = string.Empty;
+    private string _visualReviewInstructions = string.Empty;
+    private string _visualReviewSummaryText = string.Empty;
+    private ImageSource? _visualReviewPreviewImage;
+    private string _visualReviewNotes = string.Empty;
+    private TaskCompletionSource<VisualReviewResult>? _visualReviewTcs;
+    private readonly Dictionary<string, VisualReviewResult> _completedVisualReviews = new(StringComparer.Ordinal);
+    private readonly List<string> _completedVisualReviewOrder = new();
+    private readonly object _visualReviewLock = new();
 
     public Func<IntPtr>? GetContainerHwndFunc { get; set; }
     public Func<(int width, int height)>? GetContainerPixelSizeFunc { get; set; }
     public event Action? ViewportPresetChanged;
     public event Action? SessionStateChanged;
     public event Action? RequestFocusFeedbackInput;
+    public event Action<bool>? RequestGameStageFocusChange;
 
     public ObservableCollection<RecentTargetEntry> RecentTargets { get; } = new();
     public IReadOnlyList<InternalResolutionOption> InternalResolutions { get; } = InternalResolutionOption.DefaultResolutions;
@@ -114,6 +136,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public ObservableCollection<SceneCameraItemViewModel> SceneCameras { get; } = new();
     public ObservableCollection<SceneNodeItemViewModel> SceneNodes { get; } = new();
     public ObservableCollection<ControlActionItemViewModel> ControlActions { get; } = new();
+    public ObservableCollection<VisualReviewChoiceItemViewModel> VisualReviewChoices { get; } = new();
 
     public ObservableCollection<string> LogEntries { get; } = new();
     public ObservableCollection<StudioLogEntry> FilteredLogEntries { get; } = new();
@@ -286,9 +309,13 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             _isRunning = value;
             OnPropertyChanged();
             OnPropertyChanged(nameof(IsViewportVisible));
+            OnPropertyChanged(nameof(IsVisualReviewStagePreviewVisible));
             OnPropertyChanged(nameof(IsEmptyStageVisible));
             OnPropertyChanged(nameof(ConnectionSummaryText));
             OnPropertyChanged(nameof(StatusDotHex));
+            OnPropertyChanged(nameof(InputStatusBadge));
+            OnPropertyChanged(nameof(HasInputStatusBadge));
+            OnPropertyChanged(nameof(StageBorderHex));
             UpdateCommandStates();
         }
     }
@@ -301,13 +328,15 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             _isBusy = value;
             OnPropertyChanged();
             OnPropertyChanged(nameof(IsViewportVisible));
+            OnPropertyChanged(nameof(IsVisualReviewStagePreviewVisible));
             OnPropertyChanged(nameof(IsEmptyStageVisible));
             UpdateCommandStates();
         }
     }
 
     public bool IsViewportVisible => _isRunning || _isBusy;
-    public bool IsEmptyStageVisible => !_isRunning && !_isBusy;
+    public bool IsVisualReviewStagePreviewVisible => !_isRunning && !_isBusy && _isVisualReviewActive && _visualReviewPreviewImage != null;
+    public bool IsEmptyStageVisible => !_isRunning && !_isBusy && !IsVisualReviewStagePreviewVisible;
 
     public string VisionStatusText
     {
@@ -342,22 +371,44 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         ? "#52525B"
         : IsHumanTaskActive
             ? "#38BDF8"
-            : (IsSensorConnected ? "#10B981" : "#A1A1AA");
+            : (IsAgentMode ? "#38BDF8" : (IsSensorConnected ? "#10B981" : "#A1A1AA"));
 
-    public bool IsVirtualMouseIsolated
+    public InputOwnershipMode InputMode
     {
-        get => _isVirtualMouseIsolated;
-        set
+        get => _inputMode;
+        private set
         {
-            if (_isVirtualMouseIsolated == value)
+            if (_inputMode == value)
             {
                 return;
             }
 
-            _isVirtualMouseIsolated = value;
+            _inputMode = value;
             OnPropertyChanged();
+            OnPropertyChanged(nameof(IsHumanMode));
+            OnPropertyChanged(nameof(IsAgentMode));
+            OnPropertyChanged(nameof(StatusDotHex));
+            OnPropertyChanged(nameof(InputStatusBadge));
+            OnPropertyChanged(nameof(HasInputStatusBadge));
+            OnPropertyChanged(nameof(StageBorderHex));
         }
     }
+
+    public bool IsHumanMode => _inputMode == InputOwnershipMode.Human;
+    public bool IsAgentMode => _inputMode == InputOwnershipMode.Agent;
+    public bool IsGameStageFocused => _isGameStageFocused;
+    public bool IsStudioForeground => _isStudioForeground;
+
+    public string InputStatusBadge =>
+        InputOwnershipPolicy.BuildInputStatusBadge(IsRunning, _inputMode, _isStudioForeground, _isGameStageFocused);
+
+    public bool HasInputStatusBadge => !string.IsNullOrWhiteSpace(InputStatusBadge);
+
+    public string StageBorderHex => !IsRunning
+        ? "#1E1E24"
+        : (_inputMode == InputOwnershipMode.Agent
+            ? "#1D4E73"
+            : ((_isStudioForeground && _isGameStageFocused) ? "#10B981" : "#282830"));
 
     public bool IsHumanTaskActive
     {
@@ -367,9 +418,69 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             _isHumanTaskActive = value;
             OnPropertyChanged();
             OnPropertyChanged(nameof(IsStandaloneFeedbackMode));
+            OnPropertyChanged(nameof(HasPendingSidebarRequest));
             OnPropertyChanged(nameof(StatusDotHex));
             UpdateCommandStates();
         }
+    }
+
+    public bool IsVisualReviewActive
+    {
+        get => _isVisualReviewActive;
+        set
+        {
+            _isVisualReviewActive = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(HasPendingSidebarRequest));
+            OnPropertyChanged(nameof(IsVisualReviewStagePreviewVisible));
+            OnPropertyChanged(nameof(IsEmptyStageVisible));
+            UpdateCommandStates();
+        }
+    }
+
+    public bool HasPendingSidebarRequest => _isHumanTaskActive || _isVisualReviewActive;
+
+    public string VisualReviewTitle
+    {
+        get => _visualReviewTitle;
+        set { _visualReviewTitle = value; OnPropertyChanged(); }
+    }
+
+    public string VisualReviewInstructions
+    {
+        get => _visualReviewInstructions;
+        set { _visualReviewInstructions = value; OnPropertyChanged(); }
+    }
+
+    public string VisualReviewSummaryText
+    {
+        get => _visualReviewSummaryText;
+        set
+        {
+            _visualReviewSummaryText = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(HasVisualReviewSummary));
+        }
+    }
+
+    public bool HasVisualReviewSummary => !string.IsNullOrWhiteSpace(_visualReviewSummaryText);
+
+    public ImageSource? VisualReviewPreviewImage
+    {
+        get => _visualReviewPreviewImage;
+        set
+        {
+            _visualReviewPreviewImage = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(IsVisualReviewStagePreviewVisible));
+            OnPropertyChanged(nameof(IsEmptyStageVisible));
+        }
+    }
+
+    public string VisualReviewNotes
+    {
+        get => _visualReviewNotes;
+        set { _visualReviewNotes = value; OnPropertyChanged(); }
     }
 
     public bool IsStandaloneFeedbackMode => !_isHumanTaskActive;
@@ -546,7 +657,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public bool CanCaptureScreenshot => IsRunning && !IsBusy;
     public bool CanDispatchInput => IsRunning && !IsBusy;
     public bool CanInspectScene => IsRunning && !IsBusy && IsSensorConnected;
-    public bool CanToggleInputIsolation => IsRunning && !IsBusy && IsSensorConnected && !IsHumanTaskActive;
+    public bool CanSwitchInputMode => IsRunning && !IsBusy;
     public bool CanSaveStandaloneNote => IsRunning || !string.IsNullOrWhiteSpace(HumanTaskNotes);
     public bool CanAddControlAction =>
         !string.IsNullOrWhiteSpace(NewControlActionName) &&
@@ -561,7 +672,8 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public ICommand StopCommand { get; }
     public ICommand RestartCommand { get; }
     public ICommand ToggleSidebarCommand { get; }
-    public ICommand ToggleInputIsolationCommand { get; }
+    public ICommand SetHumanModeCommand { get; }
+    public ICommand SetAgentModeCommand { get; }
     public ICommand ClearLogsCommand { get; }
     public ICommand CopyLogsCommand { get; }
     public ICommand CaptureScreenshotCommand { get; }
@@ -575,6 +687,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public ICommand CompleteHumanTaskCommand { get; }
     public ICommand ReportHumanProblemCommand { get; }
     public ICommand SaveStandaloneNoteCommand { get; }
+    public ICommand SelectVisualReviewChoiceCommand { get; }
 
     public MainWindowViewModel(
         ITargetHostController controller,
@@ -602,11 +715,12 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
                 _ = SelectTargetAsync(SelectedTargetPath, null);
             }
         });
-        StartCommand = new RelayCommand(async _ => await StartTargetAsync(), _ => CanStart);
+        StartCommand = new RelayCommand(async _ => await StartTargetAsync(InputOwnershipMode.Human), _ => CanStart);
         StopCommand = new RelayCommand(async _ => await StopTargetAsync(), _ => CanStop);
         RestartCommand = new RelayCommand(async _ => await RestartTargetAsync(), _ => CanRestart);
         ToggleSidebarCommand = new RelayCommand(_ => IsSidebarVisible = !IsSidebarVisible);
-        ToggleInputIsolationCommand = new RelayCommand(async _ => await SetInputIsolationAsync(!IsVirtualMouseIsolated), _ => CanToggleInputIsolation);
+        SetHumanModeCommand = new RelayCommand(async _ => await SetInputModeAsync(InputOwnershipMode.Human, focusGameStageIfHuman: true), _ => CanSwitchInputMode);
+        SetAgentModeCommand = new RelayCommand(async _ => await SetInputModeAsync(InputOwnershipMode.Agent, focusGameStageIfHuman: false), _ => CanSwitchInputMode);
         ClearLogsCommand = new RelayCommand(_ => ClearLogs());
         CopyLogsCommand = new RelayCommand(_ => CopyLogsToClipboard());
         CaptureScreenshotCommand = new RelayCommand(async _ => await CaptureScreenshotAsync(), _ => CanCaptureScreenshot);
@@ -632,6 +746,13 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         CompleteHumanTaskCommand = new RelayCommand(async _ => await FinishHumanTaskAsync(HumanTaskOutcomeStatus.Completed), _ => IsHumanTaskActive);
         ReportHumanProblemCommand = new RelayCommand(async _ => await FinishHumanTaskAsync(HumanTaskOutcomeStatus.ProblemReported), _ => IsHumanTaskActive);
         SaveStandaloneNoteCommand = new RelayCommand(async _ => await SaveStandaloneNoteAsync(), _ => CanSaveStandaloneNote);
+        SelectVisualReviewChoiceCommand = new RelayCommand(param =>
+        {
+            if (param is string choiceId && !string.IsNullOrWhiteSpace(choiceId))
+            {
+                CompleteVisualReview(choiceId);
+            }
+        }, _ => IsVisualReviewActive);
 
         PopulateDefaultControlActions();
 
@@ -788,7 +909,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         await LoadControlProfileAsync();
     }
 
-    public async Task StartTargetAsync()
+    public async Task StartTargetAsync(InputOwnershipMode initialMode = InputOwnershipMode.Human)
     {
         if (GetContainerHwndFunc == null || GetContainerPixelSizeFunc == null)
         {
@@ -808,6 +929,10 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         }
 
         _controller.SetInternalResolution(_selectedInternalResolution.Width, _selectedInternalResolution.Height);
+
+        InputMode = initialMode;
+        _isGameStageFocused = initialMode == InputOwnershipMode.Human && _isStudioForeground;
+        SyncInputStateToHost();
 
         IsBusy = true;
         _lastSyncedSensorWidth = 0;
@@ -831,6 +956,10 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             SessionStateChanged?.Invoke();
             StartSensorMonitoring();
 
+            _isGameStageFocused = initialMode == InputOwnershipMode.Human && _isStudioForeground;
+            SyncInputStateToHost();
+            RequestGameStageFocusChange?.Invoke(_isGameStageFocused);
+
             if (_recentTargetsStore != null && _controller.ActiveSpec != null)
             {
                 var spec = _controller.ActiveSpec;
@@ -842,6 +971,12 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
                     DateTimeOffset.UtcNow));
                 await LoadRecentTargetsAsync();
             }
+        }
+        else
+        {
+            InputMode = InputOwnershipMode.Human;
+            _isGameStageFocused = false;
+            SyncInputStateToHost();
         }
     }
 
@@ -857,7 +992,9 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         VisionCapabilitiesText = string.Empty;
         ActiveSceneBadge = string.Empty;
         IsSensorConnected = false;
-        IsVirtualMouseIsolated = false;
+        InputMode = InputOwnershipMode.Human;
+        _isGameStageFocused = false;
+        SyncInputStateToHost();
         CancelActiveHumanTask(HumanTaskOutcomeStatus.Cancelled);
         _ringBuffer?.Clear();
         _activeCapabilities.Clear();
@@ -872,6 +1009,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             return;
         }
 
+        var preservedMode = InputMode;
         IsBusy = true;
         StopSensorMonitoring();
         CancelSensorResizeDebounce();
@@ -893,6 +1031,11 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             ViewportPresetChanged?.Invoke();
             SessionStateChanged?.Invoke();
             StartSensorMonitoring();
+
+            InputMode = preservedMode;
+            _isGameStageFocused = preservedMode == InputOwnershipMode.Human && _isStudioForeground;
+            SyncInputStateToHost();
+            RequestGameStageFocusChange?.Invoke(_isGameStageFocused);
         }
     }
 
@@ -1187,11 +1330,111 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         return sb.Length > 0 ? sb.ToString() : "CustomAction";
     }
 
-    public async Task SetInputIsolationAsync(bool isolate)
+    public void SetGameStageFocused(bool focused)
+    {
+        bool normalized = _inputMode == InputOwnershipMode.Human && _isStudioForeground && focused;
+        if (_isGameStageFocused == normalized)
+        {
+            return;
+        }
+
+        _isGameStageFocused = normalized;
+        SyncInputStateToHost();
+    }
+
+    public void SetStudioForeground(bool foreground)
+    {
+        if (_isStudioForeground == foreground && (foreground || !_isGameStageFocused))
+        {
+            return;
+        }
+
+        _isStudioForeground = foreground;
+        if (!foreground)
+        {
+            _isGameStageFocused = false;
+        }
+
+        SyncInputStateToHost();
+    }
+
+    public async Task SetInputModeAsync(InputOwnershipMode mode, bool focusGameStageIfHuman = false)
+    {
+        InputMode = mode;
+        _isGameStageFocused = mode == InputOwnershipMode.Human && focusGameStageIfHuman && _isStudioForeground;
+        SyncInputStateToHost();
+
+        void ApplyFocusChange()
+        {
+            if (mode == InputOwnershipMode.Agent)
+            {
+                RequestGameStageFocusChange?.Invoke(false);
+            }
+            else
+            {
+                RequestGameStageFocusChange?.Invoke(_isGameStageFocused);
+            }
+        }
+
+        if (Application.Current?.Dispatcher != null && !Application.Current.Dispatcher.CheckAccess())
+        {
+            Application.Current.Dispatcher.Invoke(ApplyFocusChange);
+        }
+        else
+        {
+            ApplyFocusChange();
+        }
+
+        await SyncOwnershipToSensorAsync(mode).ConfigureAwait(false);
+
+        if (Application.Current?.Dispatcher != null && !Application.Current.Dispatcher.CheckAccess())
+        {
+            Application.Current.Dispatcher.Invoke(() =>
+            {
+                StatusText = mode == InputOwnershipMode.Agent
+                    ? "Controllo assegnato all'Agente AI"
+                    : (_isGameStageFocused ? "Controllo al giocatore (stage attivo)" : "Controllo al giocatore");
+                SessionStateChanged?.Invoke();
+            });
+        }
+        else
+        {
+            StatusText = mode == InputOwnershipMode.Agent
+                ? "Controllo assegnato all'Agente AI"
+                : (_isGameStageFocused ? "Controllo al giocatore (stage attivo)" : "Controllo al giocatore");
+            SessionStateChanged?.Invoke();
+        }
+    }
+
+    private void SyncInputStateToHost()
+    {
+        _controller.UpdateInputState(_inputMode, _isStudioForeground, _isGameStageFocused);
+
+        void NotifyBadges()
+        {
+            OnPropertyChanged(nameof(IsGameStageFocused));
+            OnPropertyChanged(nameof(IsStudioForeground));
+            OnPropertyChanged(nameof(InputStatusBadge));
+            OnPropertyChanged(nameof(HasInputStatusBadge));
+            OnPropertyChanged(nameof(StageBorderHex));
+            UpdateCommandStates();
+        }
+
+        if (Application.Current?.Dispatcher != null && !Application.Current.Dispatcher.CheckAccess())
+        {
+            Application.Current.Dispatcher.Invoke(NotifyBadges);
+        }
+        else
+        {
+            NotifyBadges();
+        }
+    }
+
+    private async Task SyncOwnershipToSensorAsync(InputOwnershipMode mode)
     {
         string? baseUrl = _controller.ActiveSensorBaseUrl;
         string? token = _controller.ActiveSensorToken;
-        if (string.IsNullOrEmpty(baseUrl) || string.IsNullOrEmpty(token))
+        if (!IsSensorConnected || string.IsNullOrEmpty(baseUrl) || string.IsNullOrEmpty(token))
         {
             return;
         }
@@ -1199,17 +1442,16 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         var req = new VisionInputRequest
         {
             Channel = VisionConstants.ChannelPointer,
-            Action = isolate ? "isolate" : "release_isolation",
+            Action = mode == InputOwnershipMode.Agent ? "isolate" : "release_isolation",
             HoldFrames = 1
         };
 
-        var res = await _sensorClient.SendInputAsync(baseUrl, token, req);
-        if (res.IsSuccess)
+        try
         {
-            IsVirtualMouseIsolated = isolate;
-            StatusText = isolate
-                ? "Input fisico bloccato per questa finestra"
-                : $"In esecuzione · {TargetName}";
+            _ = await _sensorClient.SendInputAsync(baseUrl, token, req).ConfigureAwait(false);
+        }
+        catch
+        {
         }
     }
 
@@ -1399,24 +1641,11 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             ? await _sensorClient.GetSceneInfoAsync(baseUrl, token, ct)
             : Primitives.Result.Fail<VisionSceneInfoDto, VisionError>(new VisionError("SKIPPED", "Skipped", string.Empty));
 
-        bool isolated = _isVirtualMouseIsolated;
         List<string> capsList = new();
 
         if (capResult.IsSuccess)
         {
-            var c = capResult.Value;
-            capsList = c.Capabilities.ToList();
-            if (!string.IsNullOrEmpty(c.PointerMethod))
-            {
-                if (c.PointerMethod.Contains("[ISOLATED]", StringComparison.OrdinalIgnoreCase))
-                {
-                    isolated = true;
-                }
-                else if (c.PointerMethod.Contains("[PHYSICAL_ACTIVE]", StringComparison.OrdinalIgnoreCase))
-                {
-                    isolated = false;
-                }
-            }
+            capsList = capResult.Value.Capabilities.ToList();
         }
 
         int desiredInternalW = _selectedInternalResolution.Width;
@@ -1448,7 +1677,6 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             _activeCapabilities = capsList;
             VisionStatusText = $"{engineDesc} · {hello.ScreenWidth}×{hello.ScreenHeight}";
             IsSensorConnected = true;
-            IsVirtualMouseIsolated = isolated;
             ActiveSceneBadge = sceneBadge;
 
             if (isInitialHandshake)
@@ -1470,6 +1698,11 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         else
         {
             UpdateUi();
+        }
+
+        if (isInitialHandshake)
+        {
+            await SyncOwnershipToSensorAsync(_inputMode).ConfigureAwait(false);
         }
     }
 
@@ -1520,7 +1753,9 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             VisionStatusText = "Inattivo";
             ActiveSceneBadge = string.Empty;
             IsSensorConnected = false;
-            IsVirtualMouseIsolated = false;
+            InputMode = InputOwnershipMode.Human;
+            _isGameStageFocused = false;
+            SyncInputStateToHost();
             _activeCapabilities.Clear();
         }
 
@@ -1606,83 +1841,157 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     public async Task<HumanTaskResult> ExecuteHumanTaskAsync(HumanTaskRequest request, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        var sw = System.Diagnostics.Stopwatch.StartNew();
 
-        if (IsVirtualMouseIsolated)
+        TaskCompletionSource<HumanTaskResult> tcs;
+        System.Diagnostics.Stopwatch sw;
+        string activeId;
+        bool isNewCard = false;
+        string? incomingId = string.IsNullOrWhiteSpace(request.RequestId) ? null : request.RequestId.Trim();
+
+        lock (_humanTaskLock)
         {
-            await SetInputIsolationAsync(false).ConfigureAwait(false);
-        }
-
-        var tcs = new TaskCompletionSource<(HumanTaskOutcomeStatus Status, string? Notes, List<byte[]> Screenshots)>(
-            TaskCreationOptions.RunContinuationsAsynchronously);
-
-        void ActivateSidePanelRequest()
-        {
-            CancelActiveHumanTask(HumanTaskOutcomeStatus.Cancelled);
-            _humanTaskEvidence.Clear();
-            _humanTaskAutoCaptureOnComplete = request.AutoCaptureOnComplete;
-            _humanTaskTcs = tcs;
-
-            HumanTaskTitle = string.IsNullOrWhiteSpace(request.Title) ? "Verifica richiesta" : request.Title.Trim();
-            HumanTaskInstructions = request.Instructions ?? string.Empty;
-            HumanTaskChecklistText = request.Checklist != null && request.Checklist.Count > 0
-                ? string.Join("\n", request.Checklist.Select(c => "· " + c))
-                : string.Empty;
-            FeedbackConfirmationText = string.Empty;
-            OnPropertyChanged(nameof(AttachedFramesSummary));
-            OnPropertyChanged(nameof(HasAttachedFrames));
-
-            IsSidebarVisible = true;
-            SelectedSidebarTabIndex = 0;
-            IsHumanTaskActive = true;
-            StatusText = $"In attesa di riscontro · {HumanTaskTitle}";
-            AddLog($"[Sessione] Richiesta: {HumanTaskTitle}");
-        }
-
-        if (Application.Current?.Dispatcher != null && !Application.Current.Dispatcher.CheckAccess())
-        {
-            Application.Current.Dispatcher.Invoke(ActivateSidePanelRequest);
-        }
-        else
-        {
-            ActivateSidePanelRequest();
-        }
-
-        int timeoutSec = Math.Clamp(request.TimeoutSeconds <= 0 ? 300 : request.TimeoutSeconds, 10, 1800);
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeoutCts.CancelAfter(TimeSpan.FromSeconds(timeoutSec));
-
-        try
-        {
-            using var reg = timeoutCts.Token.Register(() =>
+            if (incomingId != null &&
+                _completedHumanTasks.TryGetValue(incomingId, out var completed))
             {
-                string? draftNotes = string.IsNullOrWhiteSpace(_humanTaskNotes) ? null : _humanTaskNotes.Trim();
-                tcs.TrySetResult((HumanTaskOutcomeStatus.TimedOut, draftNotes, new List<byte[]>(_humanTaskEvidence)));
-            });
+                _completedHumanTasks.Remove(incomingId);
+                return completed;
+            }
 
-            var (status, notes, screenshots) = await tcs.Task.ConfigureAwait(false);
-            var tier = IsSensorConnected ? VisionTier.SensorBridge : (IsRunning ? VisionTier.BaseWindow : VisionTier.None);
-            return new HumanTaskResult(status, notes, screenshots, tier, sw.ElapsedMilliseconds);
-        }
-        finally
-        {
-            void ClearActiveRequest()
+            if (incomingId != null &&
+                string.Equals(incomingId, _activeHumanTaskId, StringComparison.Ordinal) &&
+                _humanTaskTcs != null &&
+                _humanTaskStopwatch != null)
             {
-                if (ReferenceEquals(_humanTaskTcs, tcs))
-                {
-                    _humanTaskTcs = null;
-                    IsHumanTaskActive = false;
-                }
+                activeId = incomingId;
+                tcs = _humanTaskTcs;
+                sw = _humanTaskStopwatch;
+            }
+            else
+            {
+                isNewCard = true;
+                activeId = incomingId ?? Guid.NewGuid().ToString("N")[..12];
+                CancelActiveHumanTaskLocked(HumanTaskOutcomeStatus.Cancelled);
+                tcs = new TaskCompletionSource<HumanTaskResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+                sw = System.Diagnostics.Stopwatch.StartNew();
+                _activeHumanTaskId = activeId;
+                _humanTaskStopwatch = sw;
+                _humanTaskTcs = tcs;
+                _humanTaskEvidence.Clear();
+                _humanTaskAutoCaptureOnComplete = request.AutoCaptureOnComplete;
+            }
+        }
+
+        if (isNewCard)
+        {
+            await SetInputModeAsync(InputOwnershipMode.Human, focusGameStageIfHuman: false).ConfigureAwait(false);
+
+            void ActivateSidePanelRequest()
+            {
+                HumanTaskTitle = string.IsNullOrWhiteSpace(request.Title) ? "Verifica richiesta" : request.Title.Trim();
+                HumanTaskInstructions = request.Instructions ?? string.Empty;
+                HumanTaskChecklistText = request.Checklist != null && request.Checklist.Count > 0
+                    ? string.Join("\n", request.Checklist.Select(c => "· " + c))
+                    : string.Empty;
+                FeedbackConfirmationText = string.Empty;
+                OnPropertyChanged(nameof(AttachedFramesSummary));
+                OnPropertyChanged(nameof(HasAttachedFrames));
+
+                IsSidebarVisible = true;
+                SelectedSidebarTabIndex = 0;
+                IsHumanTaskActive = true;
+                StatusText = $"In attesa di riscontro · {HumanTaskTitle}";
+                AddLog($"[Sessione] Richiesta: {HumanTaskTitle} (premi F12 per screenshot rapidi)");
             }
 
             if (Application.Current?.Dispatcher != null && !Application.Current.Dispatcher.CheckAccess())
             {
-                Application.Current.Dispatcher.Invoke(ClearActiveRequest);
+                Application.Current.Dispatcher.Invoke(ActivateSidePanelRequest);
             }
             else
             {
-                ClearActiveRequest();
+                ActivateSidePanelRequest();
             }
+        }
+
+        int waitChunkSec = Math.Clamp(request.TimeoutSeconds <= 0 ? 90 : request.TimeoutSeconds, 5, 90);
+        try
+        {
+            return await tcs.Task.WaitAsync(TimeSpan.FromSeconds(waitChunkSec), ct).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            return BuildWaitingHumanTaskSnapshot(activeId, sw);
+        }
+        catch (OperationCanceledException)
+        {
+            return BuildWaitingHumanTaskSnapshot(activeId, sw);
+        }
+    }
+
+    private HumanTaskResult BuildWaitingHumanTaskSnapshot(string requestId, System.Diagnostics.Stopwatch sw)
+    {
+        List<byte[]> evidenceCopy;
+        lock (_humanTaskLock)
+        {
+            evidenceCopy = new List<byte[]>(_humanTaskEvidence);
+        }
+
+        string? draftNotes = string.IsNullOrWhiteSpace(_humanTaskNotes) ? null : _humanTaskNotes.Trim();
+        var tier = IsSensorConnected ? VisionTier.SensorBridge : (IsRunning ? VisionTier.BaseWindow : VisionTier.None);
+        return new HumanTaskResult(HumanTaskOutcomeStatus.Waiting, draftNotes, evidenceCopy, tier, sw.ElapsedMilliseconds, requestId);
+    }
+
+    public async Task CaptureQuickScreenshotAsync()
+    {
+        if (!IsRunning || _isQuickScreenshotInFlight)
+        {
+            return;
+        }
+
+        _isQuickScreenshotInFlight = true;
+        try
+        {
+            byte[] bytes = await CaptureLiveFrameBytesAsync().ConfigureAwait(true);
+            if (bytes.Length == 0)
+            {
+                StatusText = "[F12] Impossibile acquisire lo screenshot";
+                return;
+            }
+
+            bool attachToSession;
+            int evidenceCount = 0;
+            lock (_humanTaskLock)
+            {
+                attachToSession = _isHumanTaskActive && _humanTaskTcs != null;
+                if (attachToSession)
+                {
+                    _humanTaskEvidence.Add(bytes);
+                    evidenceCount = _humanTaskEvidence.Count;
+                }
+            }
+
+            string prefix = attachToSession ? "evidence_f12" : "shot_f12";
+            string? saved = TrySaveSnapshotToTargetFolder(bytes, prefix);
+            if (attachToSession)
+            {
+                OnPropertyChanged(nameof(AttachedFramesSummary));
+                OnPropertyChanged(nameof(HasAttachedFrames));
+            }
+
+            ApplyCapturedFrame(bytes, PurePngDecoder.IsUniformColor(bytes), saved);
+            string fileLabel = saved != null ? Path.GetFileName(saved) : "frame";
+            StatusText = attachToSession
+                ? $"[F12] Frame #{evidenceCount} allegato · {fileLabel}"
+                : $"[F12] Screenshot salvato · {fileLabel}";
+            AddLog($"[F12] Screenshot catturato ({fileLabel})");
+        }
+        catch (Exception ex)
+        {
+            AddLog($"[F12] Errore screenshot: {ex.Message}");
+        }
+        finally
+        {
+            _isQuickScreenshotInFlight = false;
         }
     }
 
@@ -1695,7 +2004,11 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             return;
         }
 
-        _humanTaskEvidence.Add(bytes);
+        lock (_humanTaskLock)
+        {
+            _humanTaskEvidence.Add(bytes);
+        }
+
         OnPropertyChanged(nameof(AttachedFramesSummary));
         OnPropertyChanged(nameof(HasAttachedFrames));
         string? saved = TrySaveSnapshotToTargetFolder(bytes, "evidence");
@@ -1737,7 +2050,11 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         }
 
         HumanTaskNotes = string.Empty;
-        _humanTaskEvidence.Clear();
+        lock (_humanTaskLock)
+        {
+            _humanTaskEvidence.Clear();
+        }
+
         OnPropertyChanged(nameof(AttachedFramesSummary));
         OnPropertyChanged(nameof(HasAttachedFrames));
         FeedbackConfirmationText = savedFramePath != null ? "Nota e frame salvati per l'agente" : "Nota salvata";
@@ -1758,29 +2075,64 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
 
     private async Task FinishHumanTaskAsync(HumanTaskOutcomeStatus outcome)
     {
-        var activeTcs = _humanTaskTcs;
-        if (activeTcs == null)
+        bool shouldCaptureFinal;
+        lock (_humanTaskLock)
         {
-            IsHumanTaskActive = false;
-            return;
+            if (_humanTaskTcs == null)
+            {
+                IsHumanTaskActive = false;
+                return;
+            }
+
+            shouldCaptureFinal = (_humanTaskAutoCaptureOnComplete || _humanTaskEvidence.Count == 0) && IsRunning;
         }
 
-        if ((_humanTaskAutoCaptureOnComplete || _humanTaskEvidence.Count == 0) && IsRunning)
+        if (shouldCaptureFinal)
         {
             byte[] finalShot = await CaptureLiveFrameBytesAsync().ConfigureAwait(true);
             if (finalShot.Length > 0)
             {
-                _humanTaskEvidence.Add(finalShot);
+                lock (_humanTaskLock)
+                {
+                    _humanTaskEvidence.Add(finalShot);
+                }
+
                 ApplyCapturedFrame(finalShot, PurePngDecoder.IsUniformColor(finalShot));
             }
         }
 
         string? notes = string.IsNullOrWhiteSpace(HumanTaskNotes) ? null : HumanTaskNotes.Trim();
-        var collected = new List<byte[]>(_humanTaskEvidence);
-        _humanTaskTcs = null;
+        TaskCompletionSource<HumanTaskResult>? activeTcs;
+        HumanTaskResult result;
+
+        lock (_humanTaskLock)
+        {
+            activeTcs = _humanTaskTcs;
+            if (activeTcs == null)
+            {
+                IsHumanTaskActive = false;
+                return;
+            }
+
+            string? taskId = _activeHumanTaskId;
+            long elapsedMs = _humanTaskStopwatch?.ElapsedMilliseconds ?? 0;
+            var collected = new List<byte[]>(_humanTaskEvidence);
+            var tier = IsSensorConnected ? VisionTier.SensorBridge : (IsRunning ? VisionTier.BaseWindow : VisionTier.None);
+
+            result = new HumanTaskResult(outcome, notes, collected, tier, elapsedMs, taskId);
+            if (!string.IsNullOrWhiteSpace(taskId))
+            {
+                StoreCompletedHumanTaskLocked(taskId, result);
+            }
+
+            _humanTaskTcs = null;
+            _activeHumanTaskId = null;
+            _humanTaskStopwatch = null;
+            _humanTaskEvidence.Clear();
+        }
+
         IsHumanTaskActive = false;
         HumanTaskNotes = string.Empty;
-        _humanTaskEvidence.Clear();
         OnPropertyChanged(nameof(AttachedFramesSummary));
         OnPropertyChanged(nameof(HasAttachedFrames));
 
@@ -1790,18 +2142,233 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         StatusText = FeedbackConfirmationText;
         AddLog($"[Sessione] Risposta inviata ({outcome}){(notes != null ? $": {notes}" : string.Empty)}");
 
-        activeTcs.TrySetResult((outcome, notes, collected));
+        activeTcs.TrySetResult(result);
+        await SetInputModeAsync(InputOwnershipMode.Agent, focusGameStageIfHuman: false).ConfigureAwait(false);
     }
 
     private void CancelActiveHumanTask(HumanTaskOutcomeStatus reason)
+    {
+        lock (_humanTaskLock)
+        {
+            CancelActiveHumanTaskLocked(reason);
+        }
+    }
+
+    private void CancelActiveHumanTaskLocked(HumanTaskOutcomeStatus reason)
     {
         var existing = _humanTaskTcs;
         if (existing != null)
         {
             string? draft = string.IsNullOrWhiteSpace(_humanTaskNotes) ? null : _humanTaskNotes.Trim();
+            string? taskId = _activeHumanTaskId;
+            long elapsedMs = _humanTaskStopwatch?.ElapsedMilliseconds ?? 0;
+            var tier = IsSensorConnected ? VisionTier.SensorBridge : (IsRunning ? VisionTier.BaseWindow : VisionTier.None);
+            var res = new HumanTaskResult(reason, draft, new List<byte[]>(_humanTaskEvidence), tier, elapsedMs, taskId);
+            if (!string.IsNullOrWhiteSpace(taskId))
+            {
+                StoreCompletedHumanTaskLocked(taskId, res);
+            }
+
             _humanTaskTcs = null;
+            _activeHumanTaskId = null;
+            _humanTaskStopwatch = null;
+            _humanTaskEvidence.Clear();
             IsHumanTaskActive = false;
-            existing.TrySetResult((reason, draft, new List<byte[]>(_humanTaskEvidence)));
+            existing.TrySetResult(res);
+        }
+    }
+
+    private void StoreCompletedHumanTaskLocked(string taskId, HumanTaskResult result)
+    {
+        _completedHumanTasks[taskId] = result;
+        _completedHumanTaskOrder.Add(taskId);
+        while (_completedHumanTaskOrder.Count > 16)
+        {
+            string oldest = _completedHumanTaskOrder[0];
+            _completedHumanTaskOrder.RemoveAt(0);
+            _completedHumanTasks.Remove(oldest);
+        }
+    }
+
+    public async Task<VisualReviewResult> ExecuteVisualReviewAsync(VisualReviewRequest request, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        TaskCompletionSource<VisualReviewResult> tcs;
+        System.Diagnostics.Stopwatch sw;
+        string reviewId;
+        bool isNewCard = false;
+        string? incomingId = string.IsNullOrWhiteSpace(request.ReviewId) ? null : request.ReviewId.Trim();
+
+        lock (_visualReviewLock)
+        {
+            if (incomingId != null &&
+                _completedVisualReviews.TryGetValue(incomingId, out var completed))
+            {
+                _completedVisualReviews.Remove(incomingId);
+                return completed;
+            }
+
+            if (incomingId != null &&
+                string.Equals(incomingId, _activeVisualReviewId, StringComparison.Ordinal) &&
+                _visualReviewTcs != null &&
+                _visualReviewStopwatch != null)
+            {
+                reviewId = incomingId;
+                tcs = _visualReviewTcs;
+                sw = _visualReviewStopwatch;
+            }
+            else
+            {
+                isNewCard = true;
+                reviewId = incomingId ?? Guid.NewGuid().ToString("N")[..12];
+                CancelActiveVisualReviewLocked(VisualReviewOutcomeStatus.Cancelled);
+                tcs = new TaskCompletionSource<VisualReviewResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+                sw = System.Diagnostics.Stopwatch.StartNew();
+                _activeVisualReviewId = reviewId;
+                _visualReviewStopwatch = sw;
+                _visualReviewTcs = tcs;
+            }
+        }
+
+        if (isNewCard)
+        {
+            void ActivateReviewCard()
+            {
+                VisualReviewTitle = string.IsNullOrWhiteSpace(request.Title) ? "Revisione Asset" : request.Title.Trim();
+                VisualReviewInstructions = request.Instructions ?? string.Empty;
+                VisualReviewSummaryText = request.SummaryLines != null && request.SummaryLines.Count > 0
+                    ? string.Join("\n", request.SummaryLines)
+                    : string.Empty;
+                VisualReviewNotes = string.Empty;
+                VisualReviewPreviewImage = request.PreviewImagePng.Length > 0
+                    ? LoadBitmapFromBytes(request.PreviewImagePng)
+                    : null;
+
+                VisualReviewChoices.Clear();
+                foreach (var c in request.Choices)
+                {
+                    VisualReviewChoices.Add(new VisualReviewChoiceItemViewModel(c.Id, c.Label, c.IsPrimary, c.IsDestructive));
+                }
+
+                IsSidebarVisible = true;
+                SelectedSidebarTabIndex = 0;
+                IsVisualReviewActive = true;
+                StatusText = $"Revisione asset · {VisualReviewTitle}";
+                AddLog($"[Sessione] Revisione asset: {VisualReviewTitle}");
+            }
+
+            if (Application.Current?.Dispatcher != null && !Application.Current.Dispatcher.CheckAccess())
+            {
+                Application.Current.Dispatcher.Invoke(ActivateReviewCard);
+            }
+            else
+            {
+                ActivateReviewCard();
+            }
+        }
+
+        int waitChunkSec = Math.Clamp(request.TimeoutSeconds <= 0 ? 90 : request.TimeoutSeconds, 5, 90);
+        try
+        {
+            return await tcs.Task.WaitAsync(TimeSpan.FromSeconds(waitChunkSec), ct).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            string? draftNotes = string.IsNullOrWhiteSpace(_visualReviewNotes) ? null : _visualReviewNotes.Trim();
+            return new VisualReviewResult(VisualReviewOutcomeStatus.Waiting, null, null, draftNotes, sw.ElapsedMilliseconds, reviewId);
+        }
+        catch (OperationCanceledException)
+        {
+            string? draftNotes = string.IsNullOrWhiteSpace(_visualReviewNotes) ? null : _visualReviewNotes.Trim();
+            return new VisualReviewResult(VisualReviewOutcomeStatus.Waiting, null, null, draftNotes, sw.ElapsedMilliseconds, reviewId);
+        }
+    }
+
+    private void CompleteVisualReview(string choiceId)
+    {
+        var choice = VisualReviewChoices.FirstOrDefault(c => string.Equals(c.Id, choiceId, StringComparison.OrdinalIgnoreCase));
+        string? notes = string.IsNullOrWhiteSpace(VisualReviewNotes) ? null : VisualReviewNotes.Trim();
+
+        TaskCompletionSource<VisualReviewResult>? activeTcs;
+        VisualReviewResult result;
+        lock (_visualReviewLock)
+        {
+            activeTcs = _visualReviewTcs;
+            if (activeTcs == null)
+            {
+                IsVisualReviewActive = false;
+                return;
+            }
+
+            string? reviewId = _activeVisualReviewId;
+            long elapsedMs = _visualReviewStopwatch?.ElapsedMilliseconds ?? 0;
+            result = new VisualReviewResult(
+                VisualReviewOutcomeStatus.Selected,
+                choice?.Id ?? choiceId,
+                choice?.Label ?? choiceId,
+                notes,
+                elapsedMs,
+                reviewId);
+
+            if (!string.IsNullOrWhiteSpace(reviewId))
+            {
+                StoreCompletedVisualReviewLocked(reviewId, result);
+            }
+
+            _visualReviewTcs = null;
+            _activeVisualReviewId = null;
+            _visualReviewStopwatch = null;
+        }
+
+        IsVisualReviewActive = false;
+        VisualReviewNotes = string.Empty;
+        FeedbackConfirmationText = $"Scelta inviata: {choice?.Label ?? choiceId}";
+        StatusText = FeedbackConfirmationText;
+        AddLog($"[Sessione] Revisione asset completata ({choice?.Label ?? choiceId}){(notes != null ? $": {notes}" : string.Empty)}");
+
+        activeTcs.TrySetResult(result);
+    }
+
+    private void CancelActiveVisualReview(VisualReviewOutcomeStatus reason)
+    {
+        lock (_visualReviewLock)
+        {
+            CancelActiveVisualReviewLocked(reason);
+        }
+    }
+
+    private void CancelActiveVisualReviewLocked(VisualReviewOutcomeStatus reason)
+    {
+        var existing = _visualReviewTcs;
+        if (existing != null)
+        {
+            string? draft = string.IsNullOrWhiteSpace(_visualReviewNotes) ? null : _visualReviewNotes.Trim();
+            string? reviewId = _activeVisualReviewId;
+            long elapsedMs = _visualReviewStopwatch?.ElapsedMilliseconds ?? 0;
+            var result = new VisualReviewResult(reason, null, null, draft, elapsedMs, reviewId);
+            if (!string.IsNullOrWhiteSpace(reviewId))
+            {
+                StoreCompletedVisualReviewLocked(reviewId, result);
+            }
+
+            _visualReviewTcs = null;
+            _activeVisualReviewId = null;
+            _visualReviewStopwatch = null;
+            IsVisualReviewActive = false;
+            existing.TrySetResult(result);
+        }
+    }
+
+    private void StoreCompletedVisualReviewLocked(string reviewId, VisualReviewResult result)
+    {
+        _completedVisualReviews[reviewId] = result;
+        _completedVisualReviewOrder.Add(reviewId);
+        while (_completedVisualReviewOrder.Count > 16)
+        {
+            string oldest = _completedVisualReviewOrder[0];
+            _completedVisualReviewOrder.RemoveAt(0);
+            _completedVisualReviews.Remove(oldest);
         }
     }
 

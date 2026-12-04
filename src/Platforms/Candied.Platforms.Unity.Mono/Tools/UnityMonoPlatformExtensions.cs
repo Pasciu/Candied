@@ -234,7 +234,7 @@ internal sealed class UnityMonoPlatformGuideProvider : IPlatformGuideProvider
         MarkdownContent: """
         ## Unity Mono Platform Notes (`unity.mono`)
         - **Code Extraction:** Run `extract-code` on the primary `CoreLogic` module (typically `Assembly-CSharp` or `<GameName>.Core`).
-        - **Mod Loader:** `setup` provisions BepInEx 5 (`5.4.23.2`), pre-configures console/disk logging, and deploys `Candied.VisionSensors.UnityMono`.
+        - **Mod Loader:** `setup` provisions BepInEx 5 (`5.4.23.6`), pre-configures console/disk logging, and deploys `Candied.VisionSensors.UnityMono`.
         - **Missing References (`CS0012`):** Use `unity-add-reference` with `projectFilePath` and `moduleName` to inject verified `<Reference>` items from `<Game>_Data/Managed/`.
         - **Harmony Patching:** Scaffolded mods inherit from `BaseUnityPlugin` and invoke `Harmony.PatchAll()` in `Awake()`.
         """);

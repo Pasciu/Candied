@@ -55,6 +55,7 @@ public interface ITargetHostController : IDisposable
     void Resize(int containerPixelWidth, int containerPixelHeight);
     void Resize(int containerPixelWidth, int containerPixelHeight, int targetWidth, int targetHeight);
     void SetInternalResolution(int virtualWidth, int virtualHeight);
+    void UpdateInputState(InputOwnershipMode mode, bool isStudioForeground, bool isStageFocused);
 
     byte[] CaptureExternalScreenshot();
 

@@ -38,7 +38,7 @@ internal sealed class ViewportShimSession : IDisposable
     private const long OffsetCaptureFormat = 60;
     private const long OffsetDxgiOutputHwnd = 64;
     private const long OffsetMaxPixelBytes = 72;
-    private const long OffsetReserved = 76;
+    private const long OffsetInputFlags = 76;
 
     private readonly MemoryMappedFile _mmf;
     private readonly MemoryMappedViewAccessor _view;
@@ -93,7 +93,7 @@ internal sealed class ViewportShimSession : IDisposable
             view.Write(OffsetCaptureFormat, 0);
             view.Write(OffsetDxgiOutputHwnd, 0L);
             view.Write(OffsetMaxPixelBytes, (uint)MaxPixelBytes);
-            view.Write(OffsetReserved, 0u);
+            view.Write(OffsetInputFlags, InputOwnershipPolicy.ShimFlagHumanActive);
             Thread.MemoryBarrier();
 
             return new ViewportShimSession(processId, mapName, mmf, view);
@@ -208,6 +208,31 @@ internal sealed class ViewportShimSession : IDisposable
             long raw = _view.ReadInt64(OffsetDxgiOutputHwnd);
             return raw != 0 ? new IntPtr(raw) : IntPtr.Zero;
         }
+    }
+
+    public int InputFlags
+    {
+        get
+        {
+            if (_isDisposed)
+            {
+                return 0;
+            }
+
+            Thread.MemoryBarrier();
+            return _view.ReadInt32(OffsetInputFlags);
+        }
+    }
+
+    public void UpdateInputFlags(int flags)
+    {
+        if (_isDisposed)
+        {
+            return;
+        }
+
+        _view.Write(OffsetInputFlags, flags);
+        Thread.MemoryBarrier();
     }
 
     public void UpdateTargetHwnd(IntPtr hwnd)

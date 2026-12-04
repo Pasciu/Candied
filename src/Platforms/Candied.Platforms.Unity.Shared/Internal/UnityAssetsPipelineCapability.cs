@@ -53,6 +53,8 @@ internal sealed class UnityAssetsPipelineCapability : IUnityAssetPipeline
                 bool wantTextures = matchAllTypes || string.Equals(filter.AssetType, "Texture2D", StringComparison.OrdinalIgnoreCase);
                 bool wantTextAssets = matchAllTypes || string.Equals(filter.AssetType, "TextAsset", StringComparison.OrdinalIgnoreCase);
                 bool wantMonoBehaviours = matchAllTypes || string.Equals(filter.AssetType, "MonoBehaviour", StringComparison.OrdinalIgnoreCase);
+                bool wantMeshes = matchAllTypes || string.Equals(filter.AssetType, "Mesh", StringComparison.OrdinalIgnoreCase);
+                bool wantMaterials = matchAllTypes || string.Equals(filter.AssetType, "Material", StringComparison.OrdinalIgnoreCase);
 
                 UnityAssetContainerScanner.ProcessContainers(am, containers, (inst, containerName, containerPath) =>
                 {
@@ -183,6 +185,78 @@ internal sealed class UnityAssetsPipelineCapability : IUnityAssetPipeline
                             }
                         }
                     }
+
+                    if (wantMeshes && discovered.Count < filter.MaxResults)
+                    {
+                        foreach (var inf in inst.file.GetAssetsOfType(AssetClassID.Mesh))
+                        {
+                            if (ct.IsCancellationRequested || discovered.Count >= filter.MaxResults) break;
+                            if (filter.AssetKey.HasValue && inf.PathId != filter.AssetKey.Value) continue;
+
+                            try
+                            {
+                                var baseField = am.GetBaseField(inst, inf);
+                                string name = baseField["m_Name"].AsString;
+                                if (string.IsNullOrWhiteSpace(name) || !MatchesPattern(name, searchPattern)) continue;
+
+                                int vCount = !baseField["m_VertexData"]["m_VertexCount"].IsDummy
+                                    ? baseField["m_VertexData"]["m_VertexCount"].AsInt
+                                    : 0;
+                                int triCount = 0;
+                                foreach (var sm in UnityMultiTypeAssetExtractor.GetArrayChildren(baseField["m_SubMeshes"]))
+                                {
+                                    if (!sm["indexCount"].IsDummy)
+                                    {
+                                        triCount += (int)(sm["indexCount"].AsUInt / 3u);
+                                    }
+                                }
+
+                                discovered.Add(new DiscoveredAssetInfo(
+                                    Name: name,
+                                    AssetType: "Mesh",
+                                    SourceContainer: containerName,
+                                    SourceContainerPath: containerPath,
+                                    AssetKey: inf.PathId,
+                                    Width: vCount,
+                                    Height: triCount,
+                                    ByteSize: inf.ByteSize,
+                                    Extension: "obj"));
+                            }
+                            catch
+                            {
+                            }
+                        }
+                    }
+
+                    if (wantMaterials && discovered.Count < filter.MaxResults)
+                    {
+                        foreach (var inf in inst.file.GetAssetsOfType(AssetClassID.Material))
+                        {
+                            if (ct.IsCancellationRequested || discovered.Count >= filter.MaxResults) break;
+                            if (filter.AssetKey.HasValue && inf.PathId != filter.AssetKey.Value) continue;
+
+                            try
+                            {
+                                var baseField = am.GetBaseField(inst, inf);
+                                string name = baseField["m_Name"].AsString;
+                                if (string.IsNullOrWhiteSpace(name) || !MatchesPattern(name, searchPattern)) continue;
+
+                                discovered.Add(new DiscoveredAssetInfo(
+                                    Name: name,
+                                    AssetType: "Material",
+                                    SourceContainer: containerName,
+                                    SourceContainerPath: containerPath,
+                                    AssetKey: inf.PathId,
+                                    Width: 0,
+                                    Height: 0,
+                                    ByteSize: inf.ByteSize,
+                                    Extension: "json"));
+                            }
+                            catch
+                            {
+                            }
+                        }
+                    }
                 }, ct);
 
                 am.UnloadAll();
@@ -222,6 +296,8 @@ internal sealed class UnityAssetsPipelineCapability : IUnityAssetPipeline
                 bool wantTextures = matchAllTypes || string.Equals(filter.AssetType, "Texture2D", StringComparison.OrdinalIgnoreCase);
                 bool wantTextAssets = matchAllTypes || string.Equals(filter.AssetType, "TextAsset", StringComparison.OrdinalIgnoreCase);
                 bool wantMonoBehaviours = matchAllTypes || string.Equals(filter.AssetType, "MonoBehaviour", StringComparison.OrdinalIgnoreCase);
+                bool wantMeshes = matchAllTypes || string.Equals(filter.AssetType, "Mesh", StringComparison.OrdinalIgnoreCase);
+                bool wantMaterials = matchAllTypes || string.Equals(filter.AssetType, "Material", StringComparison.OrdinalIgnoreCase);
 
                 UnityAssetContainerScanner.ProcessContainers(am, containers, (inst, containerName, _) =>
                 {
@@ -294,6 +370,42 @@ internal sealed class UnityAssetsPipelineCapability : IUnityAssetPipeline
                                 if (string.IsNullOrWhiteSpace(name)) name = $"MonoBehaviour_{inf.PathId}";
                                 if (!MatchesPattern(name, searchPattern)) continue;
                                 var info = UnityMultiTypeAssetExtractor.ExtractMonoBehaviour(am, inst, inf, outputDirectory, filter.DisambiguateCollisions, containerName);
+                                if (info != null) extracted.Add(info);
+                            }
+                            catch { }
+                        }
+                    }
+
+                    if (wantMeshes && extracted.Count < filter.MaxResults)
+                    {
+                        foreach (var inf in inst.file.GetAssetsOfType(AssetClassID.Mesh))
+                        {
+                            if (ct.IsCancellationRequested || extracted.Count >= filter.MaxResults) break;
+                            if (filter.AssetKey.HasValue && inf.PathId != filter.AssetKey.Value) continue;
+                            try
+                            {
+                                var baseField = am.GetBaseField(inst, inf);
+                                string name = baseField["m_Name"].AsString;
+                                if (string.IsNullOrWhiteSpace(name) || !MatchesPattern(name, searchPattern)) continue;
+                                var info = UnityMultiTypeAssetExtractor.ExtractMesh(am, inst, inf, outputDirectory, filter.DisambiguateCollisions, containerName);
+                                if (info != null) extracted.Add(info);
+                            }
+                            catch { }
+                        }
+                    }
+
+                    if (wantMaterials && extracted.Count < filter.MaxResults)
+                    {
+                        foreach (var inf in inst.file.GetAssetsOfType(AssetClassID.Material))
+                        {
+                            if (ct.IsCancellationRequested || extracted.Count >= filter.MaxResults) break;
+                            if (filter.AssetKey.HasValue && inf.PathId != filter.AssetKey.Value) continue;
+                            try
+                            {
+                                var baseField = am.GetBaseField(inst, inf);
+                                string name = baseField["m_Name"].AsString;
+                                if (string.IsNullOrWhiteSpace(name) || !MatchesPattern(name, searchPattern)) continue;
+                                var info = UnityMultiTypeAssetExtractor.ExtractMaterial(am, inst, inf, outputDirectory, filter.DisambiguateCollisions, containerName);
                                 if (info != null) extracted.Add(info);
                             }
                             catch { }

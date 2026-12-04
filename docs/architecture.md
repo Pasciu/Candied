@@ -22,17 +22,19 @@ flowchart TD
 
     Core["Candied.Core<br/>(100% Agnostic Domain, Capabilities & Use Cases)"]
     Infra["Candied.Infrastructure<br/>(SQLite FTS5 Symbol/Asset Index, 3-Zone Storage, Fallback Platform)"]
+    Assets["Candied.Assets<br/>(Style/3D DNA Analyzer, 2D/3D Post-Processing, Blender Authoring & Local HTTP 3D, ONNX Fallback, QC Sheet)"]
     Vision["Candied.Vision<br/>(Host Vision Ports, Launch Profiles, 3-Channel Control Mapping)"]
     VisionProto["Candied.Vision.Protocol<br/>(Zero-Dep v2.0 HTTP Wire DTOs, JsonLite, VirtualInputStateTracker)"]
 
     UnityShared["Candied.Platforms.Unity.Shared<br/>(AssetsTools, Unity Detector, Input Extractor, BepInEx Logs)"]
-    UnityMono["Candied.Platforms.Unity.Mono<br/>(ILSpy, BepInEx 5 Setup, Csproj/Harmony Scaffold, unity-add-reference)"]
+    UnityMono["Candied.Platforms.Unity.Mono<br/>(ILSpy, BepInEx 5 Setup, Csproj/Harmony Scaffold, Asset Baking)"]
     SensorMono["Candied.VisionSensors.UnityMono<br/>(In-Game BepInEx 5 HTTP Vision Sensor - net35/net472)"]
 
     Primitives["Candied.Primitives<br/>(Result, Unit, Agnostic Identifiers)"]
 
     Agent --> Core
     Agent --> Infra
+    Agent --> Assets
     Agent --> Vision
     Agent --> VisionProto
     Agent --> UnityMono
@@ -49,6 +51,8 @@ flowchart TD
     UnityShared --> Core
     UnityShared --> Vision
     Infra --> Core
+    Assets --> Core
+    Assets --> Primitives
     Core --> Primitives
     Vision --> VisionProto
     Vision --> Primitives
@@ -59,7 +63,7 @@ flowchart TD
 
 ## 3. Enforced Architectural Rules (`Candied.ArchitectureTests`)
 
-All structural boundaries are verified automatically on every `./check.ps1` run via `ArchUnitNET` (`9/9` architecture tests):
+All structural boundaries are verified automatically on every `./check.ps1` run via `ArchUnitNET` (`10/10` architecture tests):
 
 1. **Zero-Dependency `Candied.Primitives`:** Never references any other project.
 2. **Pure & Engine-Agnostic `Candied.Core`:**
@@ -68,11 +72,12 @@ All structural boundaries are verified automatically on every `./check.ps1` run 
    * Zero domain types named after `Unity`, `BepInEx`, `Mono`, `Il2Cpp`, or `Dll`.
 3. **Pure Vision Isolation (`Candied.Vision.Protocol`, `Candied.Vision`, `Candied.Studio`):**
    * `Candied.Studio` references *only* `Candied.Primitives`, `Candied.Vision.Protocol`, and `Candied.Vision`.
-   * Never references `Candied.Core`, `Candied.Infrastructure`, `Candied.Platforms.*`, or `Candied.Agent`.
-4. **Horizontal Platform Isolation:**
-   * Platform implementations under `src/Platforms/<Engine>` never depend on sibling platform implementations (except shared family libraries like `Candied.Platforms.Unity.Shared`), and `Candied.Infrastructure` never references `Candied.Platforms.*` or `Candied.Vision`.
+   * Never references `Candied.Core`, `Candied.Infrastructure`, `Candied.Assets`, `Candied.Platforms.*`, or `Candied.Agent`.
+4. **Horizontal Platform & Asset Isolation:**
+   * Platform implementations under `src/Platforms/<Engine>` never depend on sibling platform implementations (except shared family libraries like `Candied.Platforms.Unity.Shared`), and `Candied.Infrastructure` never references `Candied.Platforms.*`, `Candied.Assets`, or `Candied.Vision`.
+   * `Candied.Assets` depends *only* on `Candied.Primitives` and `Candied.Core` and is referenced *only* by `Candied.Agent`.
 5. **Internal Adapter Encapsulation & Single-Port Responsibility:**
-   * Every concrete adapter and capability class in `Candied.Infrastructure`, `Candied.Vision`, and `Candied.Platforms.*` is `internal`, exposing only its DI extension method (`AddCandiedCoreAndInfrastructure`, `AddVisionInfrastructure`, `AddUnityMonoPlatform`).
+   * Every concrete adapter and capability class in `Candied.Infrastructure`, `Candied.Assets`, `Candied.Vision`, and `Candied.Platforms.*` is `internal`, exposing only its DI extension method (`AddCandiedCoreAndInfrastructure`, `AddCandiedAssetSynthesis`, `AddVisionInfrastructure`, `AddUnityMonoPlatform`).
    * No adapter class implements more than one distinct port interface.
 
 ---
@@ -93,11 +98,16 @@ Zone 2: Mod Workspaces (<WorkspaceRoot>/mods/)
 Zone 3: Candied Artifacts & Knowledge Store (<WorkspaceRoot>/.candied/)
 └── .candied/
     ├── cache/
-    │   └── <loaderId>/                 <-- Cached mod loader archives (e.g. bepinex-mono)
+    │   ├── <loaderId>/                 <-- Cached mod loader archives (e.g. bepinex-mono)
+    │   ├── models/                     <-- On-demand local ONNX models (e.g. silueta.onnx)
+    │   └── tools/                      <-- Optional portable external tools (e.g. tools/blender/)
     └── games/
         └── <TargetName>/
             ├── index.db                <-- SQLite database (symbols, type_details, FTS5 type_source_fts, assets)
             ├── controls.json           <-- Hybrid GameControlProfile (semantic bindings across Mouse/Keyboard/Gamepad)
+            ├── asset_profile.json      <-- Per-game asset archetypes, compositing layers & injection notes
+            ├── styles/                 <-- Reusable StyleProfile JSONs (vanilla & custom mod styles)
+            ├── generated/<jobId>/      <-- Isolated asset synthesis staging (raw, processed, qc_report.json, comparison_sheet.png)
             ├── extracted/
             │   └── <ModuleName>/       <-- Extracted/decompiled code modules + .cache stamp
             ├── docs/

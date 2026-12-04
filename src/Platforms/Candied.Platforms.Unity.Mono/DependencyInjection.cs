@@ -15,6 +15,7 @@ public static class DependencyInjection
         services.AddSingleton<BepInEx5EnvironmentSetupCapability>();
         services.AddSingleton<ILSpyCodeKnowledgeCapability>();
         services.AddSingleton<BepInEx5ModWorkspaceCapability>();
+        services.AddSingleton<UnityMonoAssetIntegrationCapability>();
 
         services.AddSingleton<ITargetPlatform, UnityMonoTargetPlatform>();
         services.AddSingleton<IPlatformToolProvider, UnityMonoPlatformToolProvider>();

@@ -223,6 +223,10 @@ public static class InputDispatcher
         }
 
         ApplyModifiers(request.Modifiers, isDown: false, hwnd);
+        if (!VirtualInputDeviceManager.IsStrictIsolationEnabled)
+        {
+            VirtualInputDeviceManager.RestorePhysicalDevicesCurrentIfAvailable();
+        }
         yield return null;
 
         onComplete(new VisionInputResponse
@@ -340,6 +344,11 @@ public static class InputDispatcher
         if (!queuedOnVirtualPad && hwnd != IntPtr.Zero && fallbackVk > 0)
         {
             _ = PostMessage(hwnd, WM_KEYUP, new IntPtr(fallbackVk), IntPtr.Zero);
+        }
+
+        if (!VirtualInputDeviceManager.IsStrictIsolationEnabled)
+        {
+            VirtualInputDeviceManager.RestorePhysicalDevicesCurrentIfAvailable();
         }
 
         yield return null;

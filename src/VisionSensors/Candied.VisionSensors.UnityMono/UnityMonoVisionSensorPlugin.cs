@@ -40,6 +40,7 @@ public sealed class UnityMonoVisionSensorPlugin : BaseUnityPlugin
 
         try
         {
+            HostedWindowGuard.Initialize();
             VirtualInputDeviceManager.Initialize();
 
             _dispatcher = new MainThreadDispatcher();
@@ -75,6 +76,7 @@ public sealed class UnityMonoVisionSensorPlugin : BaseUnityPlugin
 
     private void OnDestroy()
     {
+        HostedWindowGuard.Shutdown();
         VirtualInputDeviceManager.Shutdown();
         try
         {

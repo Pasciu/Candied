@@ -22,6 +22,8 @@ internal static class Win32Native
     public const int WS_MAXIMIZEBOX = 0x00010000;
 
     public const int WS_EX_DLGMODALFRAME = 0x00000001;
+    public const int WS_EX_NOPARENTNOTIFY = 0x00000004;
+    public const int WS_EX_TOPMOST = 0x00000008;
     public const int WS_EX_TOOLWINDOW = 0x00000080;
     public const int WS_EX_WINDOWEDGE = 0x00000100;
     public const int WS_EX_CLIENTEDGE = 0x00000200;
@@ -44,6 +46,7 @@ internal static class Win32Native
     public const uint WM_SETFOCUS = 0x0007;
     public const int WM_PAINT = 0x000F;
     public const int WM_ERASEBKGND = 0x0014;
+    public const uint WM_ACTIVATEAPP = 0x001C;
     public const int WM_MOUSEACTIVATE = 0x0021;
     public const uint WM_KEYDOWN = 0x0100;
     public const uint WM_KEYUP = 0x0101;
@@ -54,13 +57,27 @@ internal static class Win32Native
     public const uint WM_RBUTTONUP = 0x0205;
     public const uint WM_MBUTTONDOWN = 0x0207;
     public const uint WM_MBUTTONUP = 0x0208;
+    public const int WM_PARENTNOTIFY = 0x0210;
     public const int WM_ENTERSIZEMOVE = 0x0231;
     public const int WM_EXITSIZEMOVE = 0x0232;
     public const uint WM_APP = 0x8000;
     public const uint WM_CANDIED_SYNTH_MOUSE = WM_APP + 0x3C1;
+    public const uint WM_CANDIED_SYNTH_KEY = WM_APP + 0x3C3;
+    public const uint WM_CANDIED_INPUT_CONTROL = WM_APP + 0x3C4;
+    public const int WM_CANDIED_STAGE_CLICKED = unchecked((int)(WM_APP + 0x3C5));
+
+    public const int CANDIED_INPUT_CTRL_ACQUIRE_HUMAN = 1;
+    public const int CANDIED_INPUT_CTRL_RELEASE_FOCUS = 2;
+    public const int CANDIED_INPUT_CTRL_ENTER_AGENT = 3;
+
+    public const int VK_LCONTROL = 0xA2;
+    public const int VK_LMENU = 0xA4;
+    public const int VK_RMENU = 0xA5;
+    public const int VK_F12 = 0x7B;
 
     public const int WA_ACTIVE = 1;
     public const int MA_ACTIVATE = 1;
+    public const int MA_NOACTIVATEANDEAT = 4;
     public const int MK_LBUTTON = 0x0001;
     public const int MK_RBUTTON = 0x0002;
     public const int MK_MBUTTON = 0x0010;
@@ -73,6 +90,8 @@ internal static class Win32Native
     public const int DWMWA_CAPTION_COLOR = 35;
 
     public static readonly IntPtr HWND_TOP = IntPtr.Zero;
+    public static readonly IntPtr HWND_NOTOPMOST = new(-2);
+    public const uint GA_PARENT = 1u;
 
     public const uint SWP_NOSIZE = 0x0001;
     public const uint SWP_NOMOVE = 0x0002;
@@ -295,6 +314,11 @@ internal static class Win32Native
         return IntPtr.Size == 8 ? GetWindowLongPtr64(hWnd, nIndex) : new IntPtr(GetWindowLong32(hWnd, nIndex));
     }
 
+    public static int GetWindowStyleInt(IntPtr hWnd, int nIndex)
+    {
+        return unchecked((int)GetWindowLongPtr(hWnd, nIndex).ToInt64());
+    }
+
     public static IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong)
     {
         return IntPtr.Size == 8 ? SetWindowLongPtr64(hWnd, nIndex, dwNewLong) : new IntPtr(SetWindowLong32(hWnd, nIndex, dwNewLong.ToInt32()));
@@ -387,6 +411,9 @@ internal static class Win32Native
     public static extern IntPtr GetParent(IntPtr hWnd);
 
     [DllImport("user32.dll")]
+    public static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
+
+    [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool ClientToScreen(IntPtr hWnd, ref POINT lpPoint);
 
@@ -429,6 +456,20 @@ internal static class Win32Native
 
     [DllImport("user32.dll")]
     public static extern IntPtr SetFocus(IntPtr hWnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, [MarshalAs(UnmanagedType.Bool)] bool fAttach);
+
+    [DllImport("kernel32.dll")]
+    public static extern uint GetCurrentThreadId();
+
+    [DllImport("user32.dll")]
+    public static extern short GetAsyncKeyState(int vKey);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool ClipCursor(IntPtr lpRect);
 
     public static void ApplyDarkWindowChrome(IntPtr hwnd)
     {
@@ -535,8 +576,95 @@ internal static class Win32Native
             return;
         }
 
+        _ = SendMessage(hwnd, WM_ACTIVATEAPP, new IntPtr(1), IntPtr.Zero);
         _ = SendMessage(hwnd, WM_ACTIVATE, new IntPtr(WA_ACTIVE), IntPtr.Zero);
         _ = SendMessage(hwnd, WM_SETFOCUS, IntPtr.Zero, IntPtr.Zero);
+    }
+
+    public static void FocusEmbeddedChildWindow(IntPtr studioTopHwnd, IntPtr childHwnd)
+    {
+        if (childHwnd == IntPtr.Zero || !IsWindow(childHwnd))
+        {
+            return;
+        }
+
+        uint studioTid = studioTopHwnd != IntPtr.Zero
+            ? GetWindowThreadProcessId(studioTopHwnd, out _)
+            : GetCurrentThreadId();
+        uint childTid = GetWindowThreadProcessId(childHwnd, out _);
+
+        bool attached = false;
+        if (studioTid != 0 && childTid != 0 && studioTid != childTid)
+        {
+            attached = AttachThreadInput(studioTid, childTid, true);
+        }
+
+        try
+        {
+            _ = SetFocus(childHwnd);
+        }
+        finally
+        {
+            if (attached)
+            {
+                _ = AttachThreadInput(studioTid, childTid, false);
+            }
+        }
+
+        _ = PostMessage(childHwnd, WM_CANDIED_INPUT_CONTROL, new IntPtr(CANDIED_INPUT_CTRL_ACQUIRE_HUMAN), IntPtr.Zero);
+        EnsureWindowActiveWithoutStealingCursor(childHwnd);
+    }
+
+    public static void ReleaseGameFocusToStudio(IntPtr studioTopHwnd, IntPtr childHwnd, bool enterAgentMode)
+    {
+        if (childHwnd != IntPtr.Zero && IsWindow(childHwnd))
+        {
+            int ctrl = enterAgentMode ? CANDIED_INPUT_CTRL_ENTER_AGENT : CANDIED_INPUT_CTRL_RELEASE_FOCUS;
+            _ = PostMessage(childHwnd, WM_CANDIED_INPUT_CONTROL, new IntPtr(ctrl), IntPtr.Zero);
+        }
+
+        _ = ClipCursor(IntPtr.Zero);
+
+        if (studioTopHwnd != IntPtr.Zero && IsWindow(studioTopHwnd))
+        {
+            uint currentTid = GetCurrentThreadId();
+            uint targetTid = GetWindowThreadProcessId(studioTopHwnd, out _);
+            bool attached = currentTid != 0 && targetTid != 0 && currentTid != targetTid &&
+                            AttachThreadInput(currentTid, targetTid, true);
+            try
+            {
+                _ = SetFocus(studioTopHwnd);
+            }
+            finally
+            {
+                if (attached)
+                {
+                    _ = AttachThreadInput(currentTid, targetTid, false);
+                }
+            }
+        }
+    }
+
+    public static bool IsKeyPressedAsync(int vk) => (GetAsyncKeyState(vk) & 0x8000) != 0;
+
+    public static bool IsAnyNonCtrlAltKeyPressedAsync()
+    {
+        for (int vk = 0x08; vk <= 0xFE; vk++)
+        {
+            if (vk == 0x11 || vk == 0x12 || // VK_CONTROL, VK_MENU
+                vk == 0xA2 || vk == 0xA3 || // VK_LCONTROL, VK_RCONTROL
+                vk == 0xA4 || vk == 0xA5)   // VK_LMENU, VK_RMENU
+            {
+                continue;
+            }
+
+            if ((GetAsyncKeyState(vk) & 0x8000) != 0)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public static void SendMouseMove(IntPtr hwnd, int clientX, int clientY)
@@ -673,5 +801,35 @@ internal static class Win32Native
 
         System.Threading.Thread.Sleep(Math.Clamp(holdMs, 16, 1000));
         return SendKeyState(hwnd, virtualKeyCode, isDown: false);
+    }
+
+    public static bool SendSyntheticVirtualKeyState(IntPtr hwnd, int virtualKeyCode, bool isDown)
+    {
+        if (hwnd == IntPtr.Zero || virtualKeyCode <= 0)
+        {
+            return false;
+        }
+
+        uint msg = isDown ? WM_KEYDOWN : WM_KEYUP;
+        uint scanCode = MapVirtualKey((uint)virtualKeyCode, 0);
+        uint lParamVal = 1u | ((scanCode & 0xFFu) << 16);
+        if (!isDown)
+        {
+            lParamVal |= (1u << 30) | (1u << 31);
+        }
+
+        IntPtr wParam = new IntPtr(((virtualKeyCode & 0xFFFF) << 16) | ((int)msg & 0xFFFF));
+        return PostMessage(hwnd, WM_CANDIED_SYNTH_KEY, wParam, new IntPtr(unchecked((int)lParamVal)));
+    }
+
+    public static bool SendSyntheticVirtualKeyTap(IntPtr hwnd, int virtualKeyCode, int holdMs = 80)
+    {
+        if (!SendSyntheticVirtualKeyState(hwnd, virtualKeyCode, isDown: true))
+        {
+            return false;
+        }
+
+        System.Threading.Thread.Sleep(Math.Clamp(holdMs, 16, 1000));
+        return SendSyntheticVirtualKeyState(hwnd, virtualKeyCode, isDown: false);
     }
 }

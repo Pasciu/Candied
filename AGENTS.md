@@ -16,6 +16,7 @@ Before taking any action, determine the user's intent:
   If the prompt asks to inspect a game or ROM, reverse-engineer game modules, or build/test a mod (e.g., *"guarda in percorso X, fai una mod Y"*):
   👉 **DO NOT modify the Candied codebase.** Candied is the tool provider, not the target game.
   👉 **Switch immediately to [`MODDING.md`](./MODDING.md)** and execute the Candied MCP tools (`inspect`, `setup`, `extract-code`, `query`, `search-code`, `type`, `scaffold`, `build`, `logs`, `game-launch`, `screenshot`, `send-input`, `trigger-action`).
+  👉 **NEVER launch Studio or games via terminal/PowerShell** (`Start-Process Candied.Studio.exe`, `Candied.Agent.exe game-launch`, or direct game executables): sandboxed shells run on hidden `exebox-*` desktops invisible to the user and Candied enforces `WinSta0\Default`. If the Candied MCP server is disconnected (e.g. right after `setup.ps1`), STOP and ask the user to reload/reconnect it.
 
 ---
 
@@ -72,7 +73,10 @@ The verification command runs:
        - Template generation (MSBuild XML, plugin source code, loader configs) must reside in dedicated, pure template renderers, isolated from filesystem writing.
        - Text parsing (MSBuild diagnostic parsing, runtime log regex parsing) must reside in dedicated, pure parsers, isolated from OS process or filesystem streaming.
        - Classes must remain highly testable in memory without mocking the entire environment or spawning external processes.
-9. **Definition of Done:**
+9. **Never Launch Candied Studio or Target Games from a Sandboxed Shell:**
+   - NEVER invoke `Candied.Studio.exe`, `Candied.Agent.exe game-launch`, or target game executables through shell/terminal (`run_command`). AI shell tools execute on hidden Windows desktops (`exebox-*`) invisible to the user, and `InteractiveDesktopGuard` blocks non-`WinSta0\Default` launches.
+   - Always use the Candied MCP server tools for live Studio hosting; if the MCP server is unavailable or disconnected (for instance right after `setup.ps1`), STOP and ask the user to reload/reconnect it instead of falling back to CLI.
+10. **Definition of Done:**
    A task is ONLY complete when:
    - The verification command (`./check.ps1` or `./check.sh`) passes with 0 errors and 0 warnings.
    - Automated tests cover any newly added behavior or rules.

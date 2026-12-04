@@ -19,6 +19,7 @@ public sealed class TargetHwndHost : HwndHost
     private int _lastClientPxH;
 
     public IntPtr ContainerHwnd => _hwndHost;
+    public Func<bool>? IsAgentModeFunc { get; set; }
 
     public event Action<int, int>? HostResized;
     public event Action? HostClicked;
@@ -120,9 +121,40 @@ public sealed class TargetHwndHost : HwndHost
 
         if (msg == Win32Native.WM_MOUSEACTIVATE)
         {
+            if (IsAgentModeFunc?.Invoke() == true)
+            {
+                handled = true;
+                return new IntPtr(Win32Native.MA_NOACTIVATEANDEAT);
+            }
+
             HostClicked?.Invoke();
             handled = true;
             return new IntPtr(Win32Native.MA_ACTIVATE);
+        }
+
+        if (msg == Win32Native.WM_CANDIED_STAGE_CLICKED)
+        {
+            if (IsAgentModeFunc?.Invoke() != true)
+            {
+                HostClicked?.Invoke();
+            }
+
+            handled = true;
+            return IntPtr.Zero;
+        }
+
+        if (msg == Win32Native.WM_PARENTNOTIFY)
+        {
+            int childMsg = unchecked((int)(wParam.ToInt64() & 0xFFFF));
+            if (childMsg == Win32Native.WM_LBUTTONDOWN ||
+                childMsg == Win32Native.WM_RBUTTONDOWN ||
+                childMsg == Win32Native.WM_MBUTTONDOWN)
+            {
+                if (IsAgentModeFunc?.Invoke() != true)
+                {
+                    HostClicked?.Invoke();
+                }
+            }
         }
 
         return base.WndProc(hwnd, msg, wParam, lParam, ref handled);

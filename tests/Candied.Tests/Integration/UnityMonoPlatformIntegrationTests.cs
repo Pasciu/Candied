@@ -63,7 +63,7 @@ public sealed class UnityMonoPlatformIntegrationTests : IDisposable
         // Seed local BepInEx cache archive so test runs 100% offline
         string cacheDir = _layout.GetLoaderCacheDir("bepinex-mono");
         Directory.CreateDirectory(cacheDir);
-        string zipPath = Path.Combine(cacheDir, "BepInEx_win_x64_5.4.23.2.zip");
+        string zipPath = Path.Combine(cacheDir, "BepInEx_win_x64_5.4.23.6.zip");
         using (var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create))
         {
             using (var w1 = new StreamWriter(zip.CreateEntry("winhttp.dll").Open()))
@@ -87,8 +87,9 @@ public sealed class UnityMonoPlatformIntegrationTests : IDisposable
         Assert.True(inspectRes.IsSuccess);
 
         var platform = registry.GetPlatformById("unity.mono")!;
-        var provRes = await platform.EnvironmentSetup!.ProvisionAsync(inspectRes.Value, new ProvisioningSpec(TargetVersion: "5.4.23.2"), _layout);
+        var provRes = await platform.EnvironmentSetup!.ProvisionAsync(inspectRes.Value, new ProvisioningSpec(), _layout);
         Assert.True(provRes.IsSuccess, provRes.IsFailure ? provRes.Error.Message : string.Empty);
+        Assert.Equal("5.4.23.6", provRes.Value.Version);
         Assert.True(File.Exists(Path.Combine(gameRoot, "winhttp.dll")));
         Assert.True(File.Exists(Path.Combine(gameRoot, "BepInEx", "config", "BepInEx.cfg")));
         Assert.True(File.Exists(Path.Combine(gameRoot, ".candied_manifest.json")));
@@ -202,7 +203,7 @@ public sealed class UnityMonoPlatformIntegrationTests : IDisposable
             {
               "targetName": "SecGame",
               "platformId": "unity.mono",
-              "modLoaderVersion": "5.4.23.2",
+              "modLoaderVersion": "5.4.23.6",
               "architecture": "x64",
               "installedAtUtc": "2026-11-26T00:00:00Z",
               "installedRelativePaths": ["../outside_canary.txt"]

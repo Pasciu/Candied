@@ -8,6 +8,7 @@ using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using Candied.Primitives;
+using Candied.Vision.Hosting;
 using Candied.Vision.Models;
 using Candied.Vision.Ports;
 using Candied.Vision.Protocol;
@@ -16,6 +17,8 @@ namespace Candied.Vision.Adapters;
 
 internal sealed class HttpStudioHostClientAdapter : IStudioHostClient, IDisposable
 {
+    private const int MaxSafeMcpWaitSeconds = 90;
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNameCaseInsensitive = true,
@@ -25,12 +28,17 @@ internal sealed class HttpStudioHostClientAdapter : IStudioHostClient, IDisposab
 
     private readonly IStudioSessionManager _sessionManager;
     private readonly HttpClient _httpClient;
+    private readonly Func<Result<string, string>> _interactiveDesktopValidator;
     private bool _isDisposed;
 
-    public HttpStudioHostClientAdapter(IStudioSessionManager sessionManager, HttpClient? httpClient = null)
+    public HttpStudioHostClientAdapter(
+        IStudioSessionManager sessionManager,
+        HttpClient? httpClient = null,
+        Func<Result<string, string>>? interactiveDesktopValidator = null)
     {
         _sessionManager = sessionManager ?? throw new ArgumentNullException(nameof(sessionManager));
         _httpClient = httpClient ?? new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+        _interactiveDesktopValidator = interactiveDesktopValidator ?? InteractiveDesktopGuard.ValidateCurrentDesktop;
     }
 
     public async Task<StudioSessionInfo?> GetCurrentSessionAsync(CancellationToken ct = default)
@@ -106,6 +114,12 @@ internal sealed class HttpStudioHostClientAdapter : IStudioHostClient, IDisposab
             return Result.Ok<StudioSessionInfo, string>(existingSession);
         }
 
+        var desktopCheck = _interactiveDesktopValidator();
+        if (desktopCheck.IsFailure)
+        {
+            return Result.Fail<StudioSessionInfo, string>(desktopCheck.Error);
+        }
+
         string? studioExe = FindStudioExecutable();
         if (string.IsNullOrEmpty(studioExe) || !File.Exists(studioExe))
         {
@@ -113,25 +127,9 @@ internal sealed class HttpStudioHostClientAdapter : IStudioHostClient, IDisposab
                 "Could not locate Candied.Studio.exe. Build the solution with `dotnet build`.");
         }
 
-        var psi = new ProcessStartInfo
+        if (!DetachedStudioProcessLauncher.TryLaunch(studioExe, out string? launchError))
         {
-            FileName = studioExe,
-            UseShellExecute = true,
-            WindowStyle = ProcessWindowStyle.Normal,
-            WorkingDirectory = Path.GetDirectoryName(studioExe) ?? Directory.GetCurrentDirectory()
-        };
-
-        try
-        {
-            using var proc = Process.Start(psi);
-            if (proc == null)
-            {
-                return Result.Fail<StudioSessionInfo, string>("Process.Start returned null for Candied Studio.");
-            }
-        }
-        catch (Exception ex)
-        {
-            return Result.Fail<StudioSessionInfo, string>($"Failed to start Candied Studio: {ex.Message}");
+            return Result.Fail<StudioSessionInfo, string>(launchError ?? "Failed to start Candied Studio.");
         }
 
         var sw = Stopwatch.StartNew();
@@ -337,7 +335,7 @@ internal sealed class HttpStudioHostClientAdapter : IStudioHostClient, IDisposab
 
         try
         {
-            int effectiveTimeoutSec = Math.Clamp(request.TimeoutSeconds <= 0 ? 300 : request.TimeoutSeconds, 10, 1800);
+            int effectiveTimeoutSec = Math.Clamp(request.TimeoutSeconds <= 0 ? MaxSafeMcpWaitSeconds : request.TimeoutSeconds, 5, MaxSafeMcpWaitSeconds);
             var normalizedReq = request with { TimeoutSeconds = effectiveTimeoutSec };
             string body = JsonSerializer.Serialize(normalizedReq, JsonOptions);
 
@@ -384,21 +382,106 @@ internal sealed class HttpStudioHostClientAdapter : IStudioHostClient, IDisposab
                 UserNotes: wire.UserNotes,
                 CapturedScreenshotsPng: screenshots,
                 ActiveVisionTier: wire.ActiveVisionTier,
-                ElapsedMs: wire.ElapsedMs));
+                ElapsedMs: wire.ElapsedMs,
+                RequestId: wire.RequestId ?? request.RequestId));
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             return Result.Ok<HumanTaskResult, VisionError>(new HumanTaskResult(
-                Status: HumanTaskOutcomeStatus.TimedOut,
+                Status: HumanTaskOutcomeStatus.Waiting,
                 UserNotes: null,
                 CapturedScreenshotsPng: Array.Empty<byte[]>(),
                 ActiveVisionTier: VisionTier.None,
-                ElapsedMs: request.TimeoutSeconds * 1000L));
+                ElapsedMs: request.TimeoutSeconds * 1000L,
+                RequestId: request.RequestId));
         }
         catch (Exception ex)
         {
             return Result.Fail<HumanTaskResult, VisionError>(new VisionError(
                 "STUDIO_HUMAN_TASK_ERROR",
+                ex.Message,
+                "Verify Studio window availability."));
+        }
+    }
+
+    public async Task<Result<VisualReviewResult, VisionError>> RequestVisualReviewAsync(
+        VisualReviewRequest request,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        var session = await GetCurrentSessionAsync(ct).ConfigureAwait(false);
+        if (session == null)
+        {
+            return Result.Fail<VisualReviewResult, VisionError>(new VisionError(
+                "STUDIO_NOT_RUNNING",
+                "Candied Studio is not running.",
+                "Candied Studio must be open to display a visual review card."));
+        }
+
+        try
+        {
+            int effectiveTimeoutSec = Math.Clamp(request.TimeoutSeconds <= 0 ? MaxSafeMcpWaitSeconds : request.TimeoutSeconds, 5, MaxSafeMcpWaitSeconds);
+            var wireReq = new
+            {
+                title = request.Title,
+                instructions = request.Instructions,
+                summaryLines = request.SummaryLines,
+                previewImageBase64 = request.PreviewImagePng.Length > 0 ? Convert.ToBase64String(request.PreviewImagePng) : string.Empty,
+                choices = request.Choices,
+                timeoutSeconds = effectiveTimeoutSec,
+                reviewId = request.ReviewId
+            };
+
+            string body = JsonSerializer.Serialize(wireReq, JsonOptions);
+            using var req = new HttpRequestMessage(HttpMethod.Post, $"http://127.0.0.1:{session.StudioPort}/visual-review");
+            req.Headers.Add("X-Candied-Studio-Token", session.StudioToken);
+            req.Content = new StringContent(body, Encoding.UTF8, "application/json");
+
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(effectiveTimeoutSec + 15));
+
+            using var resp = await _httpClient.SendAsync(req, cts.Token).ConfigureAwait(false);
+            string text = await resp.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
+            {
+                return Result.Fail<VisualReviewResult, VisionError>(new VisionError(
+                    $"STUDIO_HTTP_{(int)resp.StatusCode}",
+                    $"Visual review failed: {text}",
+                    "Check Candied Studio availability."));
+            }
+
+            var wire = JsonSerializer.Deserialize<VisualReviewWireResponseDto>(text, JsonOptions);
+            if (wire == null)
+            {
+                return Result.Fail<VisualReviewResult, VisionError>(new VisionError(
+                    "STUDIO_PARSE_ERROR",
+                    "Invalid visual review response from Studio.",
+                    "Retry the visual review request."));
+            }
+
+            return Result.Ok<VisualReviewResult, VisionError>(new VisualReviewResult(
+                Status: wire.Status,
+                SelectedChoiceId: wire.SelectedChoiceId,
+                SelectedChoiceLabel: wire.SelectedChoiceLabel,
+                UserNotes: wire.UserNotes,
+                ElapsedMs: wire.ElapsedMs,
+                ReviewId: wire.ReviewId ?? request.ReviewId));
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return Result.Ok<VisualReviewResult, VisionError>(new VisualReviewResult(
+                Status: VisualReviewOutcomeStatus.Waiting,
+                SelectedChoiceId: null,
+                SelectedChoiceLabel: null,
+                UserNotes: null,
+                ElapsedMs: request.TimeoutSeconds * 1000L,
+                ReviewId: request.ReviewId));
+        }
+        catch (Exception ex)
+        {
+            return Result.Fail<VisualReviewResult, VisionError>(new VisionError(
+                "STUDIO_VISUAL_REVIEW_ERROR",
                 ex.Message,
                 "Verify Studio window availability."));
         }
@@ -529,7 +612,8 @@ internal sealed class HttpStudioHostClientAdapter : IStudioHostClient, IDisposab
             TargetWidth: dto.TargetWidth > 0 ? dto.TargetWidth : 1280,
             TargetHeight: dto.TargetHeight > 0 ? dto.TargetHeight : 720,
             PanelWidth: dto.PanelWidth,
-            PanelHeight: dto.PanelHeight);
+            PanelHeight: dto.PanelHeight,
+            InputMode: dto.InputMode);
     }
 
     private static string? FindStudioExecutable()
@@ -590,7 +674,8 @@ internal sealed class HttpStudioHostClientAdapter : IStudioHostClient, IDisposab
         int TargetWidth,
         int TargetHeight,
         int PanelWidth,
-        int PanelHeight
+        int PanelHeight,
+        InputOwnershipMode InputMode = InputOwnershipMode.Human
     );
 
     private sealed record HumanTaskWireResponseDto(
@@ -598,7 +683,17 @@ internal sealed class HttpStudioHostClientAdapter : IStudioHostClient, IDisposab
         string? UserNotes,
         System.Collections.Generic.List<string>? ScreenshotsBase64,
         VisionTier ActiveVisionTier,
-        long ElapsedMs
+        long ElapsedMs,
+        string? RequestId = null
+    );
+
+    private sealed record VisualReviewWireResponseDto(
+        VisualReviewOutcomeStatus Status,
+        string? SelectedChoiceId,
+        string? SelectedChoiceLabel,
+        string? UserNotes,
+        long ElapsedMs,
+        string? ReviewId = null
     );
 
     private sealed record ClipFrameWireDto(

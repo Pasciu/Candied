@@ -36,12 +36,12 @@ public sealed record TargetDescriptor(
 );
 ```
 
-* **`PlatformCapability` flags:** `EnvironmentSetup`, `CodeKnowledge`, `AssetPipeline`, `ModWorkspace`, `RuntimeLogs`, `InputProfileExtraction`, `LiveVisionSensor`.
+* **`PlatformCapability` flags:** `EnvironmentSetup`, `CodeKnowledge`, `AssetPipeline`, `AssetIntegration`, `ModWorkspace`, `RuntimeLogs`, `InputProfileExtraction`, `LiveVisionSensor`.
 * **`CodeModuleTier`:** Categorizes discovered code modules (`CoreLogic`, `ModularLogic`, `AuxiliaryOrThirdParty`) whether they are managed `.dll` modules, IL2CPP metadata dumps, `.pck` script packs, or Lua archives.
 * **`CandiedStorageLayout`:** Pure string-only path calculator implementing the **Three-Zone Storage Architecture**:
   * **Zone 1:** Target game/ROM location (kept clean; any loader files tracked in `.candied_manifest.json`).
   * **Zone 2:** Mod source workspaces (`<WorkspaceRoot>/mods/<ModName>/`).
-  * **Zone 3:** Reverse-engineering & perception artifacts (`<WorkspaceRoot>/.candied/games/<TargetName>/` containing `extracted/`, `index.db`, `docs/`, `assets/`, `screenshots/`, `controls.json`, plus shared loader caches in `.candied/cache/<loaderId>/`).
+  * **Zone 3:** Reverse-engineering & perception artifacts (`<WorkspaceRoot>/.candied/games/<TargetName>/` containing `extracted/`, `index.db`, `docs/`, `assets/`, `styles/`, `asset_profile.json`, `generated/<jobId>/`, `screenshots/`, `controls.json`, plus shared caches in `.candied/cache/<loaderId>/`, `.candied/cache/models/`, and `.candied/cache/tools/`).
 
 ---
 
@@ -60,12 +60,14 @@ classDiagram
         +IEnvironmentSetupCapability? EnvironmentSetup
         +ICodeKnowledgeCapability? CodeKnowledge
         +IAssetPipelineCapability? AssetPipeline
+        +IAssetIntegrationCapability? AssetIntegration
         +IModWorkspaceCapability? ModWorkspace
         +IRuntimeLogCapability? RuntimeLogs
     }
     ITargetPlatform --> IEnvironmentSetupCapability
     ITargetPlatform --> ICodeKnowledgeCapability
     ITargetPlatform --> IAssetPipelineCapability
+    ITargetPlatform --> IAssetIntegrationCapability
     ITargetPlatform --> IModWorkspaceCapability
     ITargetPlatform --> IRuntimeLogCapability
 ```
@@ -73,6 +75,7 @@ classDiagram
 * **`IEnvironmentSetupCapability`:** Reversibly provisions and rolls back mod loaders and in-game Vision sensors (`ProvisionAsync`, `RollbackAsync`).
 * **`ICodeKnowledgeCapability`:** Extracts/decompiles/dumps a named `moduleName` into Zone 3 (`extracted/<ModuleName>/`) and populates `ISymbolIndex`.
 * **`IAssetPipelineCapability`:** Discovers and extracts sprites, textures, text, or data containers offline into Zone 3 (`assets/`).
+* **`IAssetIntegrationCapability`:** Inspects real engine technical specs (`InspectAssetTechnicalSpecAsync`) and bakes approved synthesized assets into Zone 2 mod projects (`BakeAssetIntoModAsync`).
 * **`IModWorkspaceCapability`:** Scaffolds mod projects in Zone 2 (`ScaffoldModAsync` with extensible `PlatformOptions`) and builds/packages/deploys them (`BuildModAsync`).
 * **`IRuntimeLogCapability`:** Resolves default runtime log paths and parses structured `LogEntry` records (`ReadRecentLogsAsync`).
 * **`IPlatformToolProvider` & `IPlatformGuideProvider`:** Allow platform plugins to dynamically register engine-specific MCP/CLI tools (e.g., `unity-add-reference` for `unity.mono`) and markdown modding playbooks without polluting `Candied.Core`.
@@ -86,13 +89,17 @@ classDiagram
 * **`IAssetIndex`:** Paginated offline catalog for discovered game assets (`IndexAssetsAsync`, `SearchAssetsPageAsync`).
 * **`IDocumentationGenerator`:** Renders Zone 3 Knowledge Hub documents (`GAME_OVERVIEW.md`, `NAMESPACES.md`, `SYMBOLS_INDEX.json`, `RESEARCH.md`).
 * **`ITargetProcessManager`:** OS process inspection, launch, and graceful termination.
+* **Asset Synthesis Ports (`IAssetSynthesisPorts.cs`):** `IStyleProfileStore`, `IGameAssetProfileStore`, `IAssetJobStore`, `IStyleAnalyzer`, `IAssetPostProcessor`, `IAssetGeneratorProvider`, `IMeshReferenceRenderer`, and `I3DAssetGeneratorProvider`.
 
 ---
 
 ## 5. Pure Domain Analysis & Use Cases
 
 * **`TypeMemberSourceExtractor`:** Pure brace-balanced source extractor enabling `type(..., memberFilter: "...")` to return only matching methods/fields/properties without flooding LLM context windows.
+* **`ChromaKeySelector`:** Pure RGB-distance backdrop selector maximizing separation from a style's palette for clean cutout extraction.
+* **`AssetSynthesisModels.cs` & `AssetSynthesisUseCases.cs`:** Defines `StyleMode` (`Vanilla`/`Custom`/`Free`), `AssetApprovalSource` (`None`, `StudioHuman`, `ChatHuman`), `AssetKind` (2D sprites/textures/UI 9-slice/masks + `Mesh3D`/`Material3D`), `MeshPivotPolicy`, `MeshTechnicalSpec` (scale in meters, triangle budget, UV requirement, handedness flip, PBR texture/shader hints, Blender CLI toggle), `MeshMetricsSnapshot`, `AssetTechnicalSpec`, `AssetArchetype`, `GameAssetProfile`, `AssetSynthesisBrief`, `AssetSynthesisJob`, and `AssetCandidateQcReport`. `RecordAssetReviewUseCase` rejects `Approved` unless backed by `StudioHuman` or `ChatHuman`, and `PromoteAssetUseCase` blocks baking unapproved or self-approved assets into Zone 2 mods.
 * **Use Cases (`Candied.Core.UseCases`):**
   * *Target & Environment:* `InspectTargetUseCase`, `SetupTargetEnvironmentUseCase`, `RollbackTargetEnvironmentUseCase`, `SaveResearchNotesUseCase`.
   * *Code & Symbols:* `ExtractCodeModuleUseCase` (extracts module -> updates SQLite -> regenerates Knowledge Hub), `SearchSymbolsUseCase`, `SearchCodeUseCase`, `GetTypeDetailUseCase`.
-  * *Assets, Modding & Logs:* `IndexAssetsUseCase`, `DiscoverAssetsUseCase`, `ExtractAssetsUseCase`, `ScaffoldModUseCase`, `BuildModUseCase`, `ReadRuntimeLogsUseCase`.
+  * *Assets, Modding & Logs:* `IndexAssetsUseCase`, `DiscoverAssetsUseCase`, `ExtractAssetsUseCase` (with optional `IMeshReferenceRenderer` turnaround previewing for extracted 3D meshes), `ScaffoldModUseCase`, `BuildModUseCase`, `ReadRuntimeLogsUseCase`.
+  * *Asset Synthesis:* `AnalyzeAssetStyleUseCase` (2D palettes + 3D `MeshStyleDna`), `ManageAssetProfileUseCase`, `PrepareAssetBriefUseCase` (enforcing `Vanilla`/`Custom`/`Free` guardrails), `Generate3DAssetUseCase` (3D local generation + optional `autoIngest`), `IngestAssetCandidateUseCase`, `RecordAssetReviewUseCase`, and `PromoteAssetUseCase` (enforcing technical QC gate before `BakeAssetIntoModAsync`).

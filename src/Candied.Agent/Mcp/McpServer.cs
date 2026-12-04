@@ -138,8 +138,14 @@ internal sealed class McpServer
         sb.AppendLine("2. If EnvironmentSetup is supported and modLoader.isInstalled is false, call 'setup()'.");
         sb.AppendLine("3. Call 'extract-code(moduleName)' on the primary CoreLogic module, then query symbols/code via 'query', 'search-code', and 'type'.");
         sb.AppendLine("4. Launch any game or emulator directly in Candied Studio via 'game-launch(targetPath, runnerPath?)' — Tier 1 BaseWindow screenshot & input work immediately; Tier 2 SensorBridge connects automatically when a sensor is present.");
-        sb.AppendLine("5. Interact via 'screenshot', 'capture-clip' (temporal contact-sheet), 'send-input' (pointer, keyboard, gamepad — physical input stays active by default), 'trigger-action', or delegate complex in-game navigation/verification to the player via 'request-human-action' (Co-Pilot banner in Studio).");
+        sb.AppendLine("5. Interact via 'screenshot', 'capture-clip' (temporal contact-sheet), 'send-input' (pointer, keyboard, gamepad — physical input stays active by default), 'trigger-action', or delegate complex in-game navigation/verification to the player via 'request-human-action' (Co-Pilot banner in Studio; players can press F12 in-game for instant screenshots and if status=='Waiting' call again with returned requestId).");
         sb.AppendLine("6. Call 'scaffold(modName)', author your mod code in 'mods/<ModName>/', compile via 'build(projectFilePath)', and verify via 'logs' and 'screenshot'.");
+        sb.AppendLine("7. For custom/vanilla 2D or 3D mod assets, follow the controlled Human-in-the-Loop Asset Synthesis pipeline: FIRST ask the user which style ('Vanilla', 'Custom', or 'Free') they prefer if not already specified, then run 'extract-assets' -> 'analyze-asset-style' -> 'prepare-asset-brief' -> generate 2D PNG/SVG or call 'generate-3d-asset' -> 'ingest-asset-candidate' -> 'review-asset-job' (NEVER self-approve; opens Candied Studio Asset Review or waits for explicit chat confirmation) -> 'promote-asset'.");
+        sb.AppendLine();
+        sb.AppendLine("Operational Guardrails:");
+        sb.AppendLine("- NEVER launch 'Candied.Studio.exe', 'Candied.Agent.exe game-launch', or target games through a shell/terminal command. Sandboxed AI shells run on hidden Windows desktops (e.g. 'exebox-*') invisible to the user and Candied blocks non-interactive Studio launches. Always invoke 'game-launch' via MCP; if the MCP server is disconnected (for example right after running setup.ps1), STOP and ask the user to reload/reconnect it.");
+        sb.AppendLine("- Always call 'game-close' before 'build' to release file locks on deployed mod binaries.");
+        sb.AppendLine("- Pause and ask for explicit user confirmation before modifying multiplayer or anti-cheat-protected game installations.");
 
         foreach (var guide in _workbench.GetPlatformGuides())
         {
@@ -507,6 +513,34 @@ internal sealed class McpServer
             case "request_human_action":
                 return await ExecuteRequestHumanActionToolAsync(arguments, ct).ConfigureAwait(false);
 
+            case "analyze-asset-style":
+            case "analyze_asset_style":
+                return await ExecuteAnalyzeAssetStyleToolAsync(arguments, ct).ConfigureAwait(false);
+
+            case "manage-asset-profile":
+            case "manage_asset_profile":
+                return await ExecuteManageAssetProfileToolAsync(arguments, ct).ConfigureAwait(false);
+
+            case "prepare-asset-brief":
+            case "prepare_asset_brief":
+                return await ExecutePrepareAssetBriefToolAsync(arguments, ct).ConfigureAwait(false);
+
+            case "generate-3d-asset":
+            case "generate_3d_asset":
+                return await ExecuteGenerate3DAssetToolAsync(arguments, ct).ConfigureAwait(false);
+
+            case "ingest-asset-candidate":
+            case "ingest_asset_candidate":
+                return await ExecuteIngestAssetCandidateToolAsync(arguments, ct).ConfigureAwait(false);
+
+            case "review-asset-job":
+            case "review_asset_job":
+                return await ExecuteReviewAssetJobToolAsync(arguments, ct).ConfigureAwait(false);
+
+            case "promote-asset":
+            case "promote_asset":
+                return await ExecutePromoteAssetToolAsync(arguments, ct).ConfigureAwait(false);
+
             default:
                 return null;
         }
@@ -532,10 +566,323 @@ internal sealed class McpServer
             title: GetStringArg(arguments, "title") ?? "Verifica Mod in Gioco",
             instructions: GetStringArg(arguments, "instructions", "prompt") ?? string.Empty,
             checklist: checklist.Count > 0 ? checklist : null,
-            timeoutSeconds: GetIntArg(arguments, "timeoutSeconds", "timeout_seconds") ?? 300,
+            timeoutSeconds: GetIntArg(arguments, "timeoutSeconds", "timeout_seconds") ?? 90,
             autoCaptureOnComplete: GetBoolArg(arguments, "autoCaptureOnComplete", "auto_capture_on_complete") ?? true,
+            requestId: GetStringArg(arguments, "requestId", "request_id"),
             ct: ct).ConfigureAwait(false);
     }
+
+    private async Task<string> ExecuteAnalyzeAssetStyleToolAsync(JsonElement arguments, CancellationToken ct)
+    {
+        var styleMode = ParseEnumArg(GetStringArg(arguments, "mode"), StyleMode.Vanilla);
+        var refs = GetStringArrayArg(arguments, "referenceImagePaths", "reference_image_paths");
+        var negatives = GetStringArrayArg(arguments, "negativeConstraints", "negative_constraints");
+
+        string? medium = GetStringArg(arguments, "medium");
+        string? shading = GetStringArg(arguments, "shadingStyle", "shading_style");
+        string? outline = GetStringArg(arguments, "outlineStyle", "outline_style");
+        string? perspective = GetStringArg(arguments, "perspective");
+        bool? isPixelArt = GetBoolArg(arguments, "isPixelArt", "is_pixel_art");
+        string? lighting = GetStringArg(arguments, "lightingDirection", "lighting_direction");
+
+        VisualGrammar? grammarOverrides = null;
+        if (medium != null || shading != null || outline != null || perspective != null || isPixelArt.HasValue || lighting != null || negatives.Count > 0)
+        {
+            grammarOverrides = new VisualGrammar(
+                Medium: medium ?? string.Empty,
+                ShadingStyle: shading ?? string.Empty,
+                OutlineStyle: outline ?? string.Empty,
+                Perspective: perspective ?? string.Empty,
+                IsPixelArt: isPixelArt ?? false,
+                PixelScale: 1,
+                LightingDirection: lighting,
+                NegativeConstraints: negatives.Count > 0 ? negatives : null);
+        }
+
+        long? sampleKey = long.TryParse(GetStringArg(arguments, "sampleAssetKey", "sample_asset_key"), out long k) ? k : null;
+
+        return await _workbench.AnalyzeAssetStyleAsync(
+            styleId: GetStringArg(arguments, "styleId", "style_id") ?? string.Empty,
+            displayName: GetStringArg(arguments, "displayName", "display_name"),
+            mode: styleMode,
+            referenceImagePaths: refs,
+            sampleAssetName: GetStringArg(arguments, "sampleAssetName", "sample_asset_name"),
+            sampleAssetType: GetStringArg(arguments, "sampleAssetType", "sample_asset_type"),
+            sampleAssetKey: sampleKey,
+            grammarOverrides: grammarOverrides,
+            notes: GetStringArg(arguments, "notes"),
+            targetPath: GetStringArg(arguments, "targetPath", "target_path"),
+            runnerPath: GetStringArg(arguments, "runnerPath", "runner_path"),
+            ct: ct).ConfigureAwait(false);
+    }
+
+    private async Task<string> ExecuteManageAssetProfileToolAsync(JsonElement arguments, CancellationToken ct)
+    {
+        string action = GetStringArg(arguments, "action") ?? "get";
+        AssetArchetype? archetype = null;
+
+        string? archetypeId = GetStringArg(arguments, "archetypeId", "archetype_id");
+        if (string.Equals(action, "upsert", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(archetypeId))
+        {
+            var kind = ParseEnumArg(GetStringArg(arguments, "kind"), AssetKind.Sprite2D);
+            var alpha = ParseEnumArg(GetStringArg(arguments, "alphaMode", "alpha_mode"), AlphaPolicy.SmoothAlpha);
+            var sampling = ParseEnumArg(GetStringArg(arguments, "sampling"), SamplingPolicy.SmoothBilinear);
+            var palettePolicy = ParseEnumArg(GetStringArg(arguments, "paletteEnforcement", "palette_enforcement"), PaletteEnforcementPolicy.None);
+
+            var layers = new List<AssetCompositeLayerSpec>();
+            if ((arguments.TryGetProperty("compositeLayers", out var cl) || arguments.TryGetProperty("composite_layers", out cl)) &&
+                cl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in cl.EnumerateArray())
+                {
+                    string? imgPath = GetStringArg(item, "imagePath", "image_path");
+                    if (!string.IsNullOrWhiteSpace(imgPath))
+                    {
+                        layers.Add(new AssetCompositeLayerSpec(
+                            Role: GetStringArg(item, "role") ?? "overlay",
+                            ImagePath: imgPath,
+                            Opacity: GetFloatArg(item, "opacity") ?? 1.0f));
+                    }
+                }
+            }
+
+            bool genAlpha = GetBoolArg(arguments, "generateAlphaMask", "generate_alpha_mask") ?? false;
+            bool genNormal = GetBoolArg(arguments, "generateNormalMap", "generate_normal_map") ?? false;
+            var meshSpec = ParseMeshSpecArgs(arguments, forceWhenKindIs3D: kind is AssetKind.Mesh3D or AssetKind.Material3D);
+
+            var spec = new AssetTechnicalSpec(
+                Kind: kind,
+                TargetWidth: GetIntArg(arguments, "targetWidth", "target_width") ?? 0,
+                TargetHeight: GetIntArg(arguments, "targetHeight", "target_height") ?? 0,
+                AlphaMode: alpha,
+                Sampling: sampling,
+                PaletteEnforcement: palettePolicy,
+                Framing: new AssetFramingSpec(
+                    PaddingRatio: GetFloatArg(arguments, "paddingRatio", "padding_ratio") ?? 0.08f,
+                    PivotX: GetFloatArg(arguments, "pivotX", "pivot_x") ?? 0.5f,
+                    PivotY: GetFloatArg(arguments, "pivotY", "pivot_y") ?? 0.5f),
+                AddOutlineThicknessPx: GetIntArg(arguments, "addOutlineThicknessPx", "add_outline_thickness_px") ?? 0,
+                AddOutlineColorHex: GetStringArg(arguments, "addOutlineColorHex", "add_outline_color_hex") ?? "#181425",
+                CompositeLayers: layers.Count > 0 ? layers : null,
+                DerivedOutputs: (genAlpha || genNormal) ? new AssetDerivedOutputSpec(genAlpha, genNormal) : null,
+                MeshSpec: meshSpec);
+
+            archetype = new AssetArchetype(
+                ArchetypeId: archetypeId,
+                DisplayName: GetStringArg(arguments, "displayName", "display_name") ?? archetypeId,
+                Kind: kind,
+                DefaultStyleId: GetStringArg(arguments, "defaultStyleId", "default_style_id"),
+                TechnicalSpec: spec,
+                InjectionRecipeNotes: GetStringArg(arguments, "injectionRecipeNotes", "injection_recipe_notes"));
+        }
+
+        return await _workbench.ManageAssetProfileAsync(
+            action: action,
+            archetype: archetype,
+            sampleAssetNameForSpec: GetStringArg(arguments, "sampleAssetNameForSpec", "sample_asset_name_for_spec"),
+            sampleAssetType: GetStringArg(arguments, "sampleAssetType", "sample_asset_type"),
+            generalInjectionNotes: GetStringArg(arguments, "generalInjectionNotes", "general_injection_notes"),
+            targetPath: GetStringArg(arguments, "targetPath", "target_path"),
+            runnerPath: GetStringArg(arguments, "runnerPath", "runner_path"),
+            ct: ct).ConfigureAwait(false);
+    }
+
+    private async Task<string> ExecutePrepareAssetBriefToolAsync(JsonElement arguments, CancellationToken ct)
+    {
+        var mode = ParseEnumArg(GetStringArg(arguments, "mode"), StyleMode.Vanilla);
+        var intent = ParseEnumArg(GetStringArg(arguments, "intent"), AssetSynthesisIntent.GenerateNew);
+
+        AssetTechnicalSpec? specOverride = null;
+        int? tw = GetIntArg(arguments, "targetWidth", "target_width");
+        int? th = GetIntArg(arguments, "targetHeight", "target_height");
+        string? kindStr = GetStringArg(arguments, "kind");
+        string? alphaStr = GetStringArg(arguments, "alphaMode", "alpha_mode");
+        string? samplingStr = GetStringArg(arguments, "sampling");
+        string? paletteStr = GetStringArg(arguments, "paletteEnforcement", "palette_enforcement");
+        int? outlinePx = GetIntArg(arguments, "addOutlineThicknessPx", "add_outline_thickness_px");
+        bool? genAlpha = GetBoolArg(arguments, "generateAlphaMask", "generate_alpha_mask");
+        bool? genNormal = GetBoolArg(arguments, "generateNormalMap", "generate_normal_map");
+        var parsedKind = ParseEnumArg(kindStr, AssetKind.Sprite2D);
+        var meshSpec = ParseMeshSpecArgs(arguments, forceWhenKindIs3D: false);
+
+        if (tw.HasValue || th.HasValue || kindStr != null || alphaStr != null || samplingStr != null || paletteStr != null || outlinePx.HasValue || genAlpha.HasValue || genNormal.HasValue || meshSpec != null)
+        {
+            specOverride = new AssetTechnicalSpec(
+                Kind: parsedKind,
+                TargetWidth: tw ?? 128,
+                TargetHeight: th ?? 128,
+                AlphaMode: ParseEnumArg(alphaStr, AlphaPolicy.BinaryCutout),
+                Sampling: ParseEnumArg(samplingStr, SamplingPolicy.SmoothBilinear),
+                PaletteEnforcement: ParseEnumArg(paletteStr, mode == StyleMode.Vanilla ? PaletteEnforcementPolicy.SoftGuide : PaletteEnforcementPolicy.None),
+                Framing: new AssetFramingSpec(),
+                AddOutlineThicknessPx: outlinePx ?? 0,
+                DerivedOutputs: (genAlpha == true || genNormal == true) ? new AssetDerivedOutputSpec(genAlpha == true, genNormal == true) : null,
+                MeshSpec: meshSpec);
+        }
+
+        return await _workbench.PrepareAssetBriefAsync(
+            assetId: GetStringArg(arguments, "assetId", "asset_id") ?? string.Empty,
+            subjectPrompt: GetStringArg(arguments, "subjectPrompt", "subject_prompt") ?? string.Empty,
+            mode: mode,
+            intent: intent,
+            styleId: GetStringArg(arguments, "styleId", "style_id"),
+            archetypeId: GetStringArg(arguments, "archetypeId", "archetype_id"),
+            additionalReferenceImagePaths: GetStringArrayArg(arguments, "additionalReferenceImagePaths", "additional_reference_image_paths"),
+            templateImagePath: GetStringArg(arguments, "templateImagePath", "template_image_path"),
+            technicalSpecOverride: specOverride,
+            customStyleGuidance: GetStringArg(arguments, "customStyleGuidance", "custom_style_guidance"),
+            customPaletteHex: GetStringArrayArg(arguments, "customPaletteHex", "custom_palette_hex"),
+            targetPath: GetStringArg(arguments, "targetPath", "target_path"),
+            runnerPath: GetStringArg(arguments, "runnerPath", "runner_path"),
+            ct: ct).ConfigureAwait(false);
+    }
+
+    private async Task<string> ExecuteIngestAssetCandidateToolAsync(JsonElement arguments, CancellationToken ct)
+    {
+        BackgroundRemovalStrategy? bgOverride = null;
+        string? bgStr = GetStringArg(arguments, "backgroundRemovalOverride", "background_removal_override");
+        if (!string.IsNullOrWhiteSpace(bgStr) && Enum.TryParse<BackgroundRemovalStrategy>(bgStr, ignoreCase: true, out var parsedBg))
+        {
+            bgOverride = parsedBg;
+        }
+
+        return await _workbench.IngestAssetCandidateAsync(
+            jobId: GetStringArg(arguments, "jobId", "job_id") ?? string.Empty,
+            rawCandidatePaths: GetStringArrayArg(arguments, "rawCandidatePaths", "raw_candidate_paths"),
+            backgroundRemovalOverride: bgOverride,
+            targetPath: GetStringArg(arguments, "targetPath", "target_path"),
+            runnerPath: GetStringArg(arguments, "runnerPath", "runner_path"),
+            useBlenderTurnaroundRender: GetBoolArg(arguments, "useBlenderTurnaroundRender", "use_blender_turnaround_render") ?? false,
+            allowToolDownload: GetBoolArg(arguments, "allowToolDownload", "allow_tool_download") ?? false,
+            ct: ct).ConfigureAwait(false);
+    }
+
+    private async Task<string> ExecuteGenerate3DAssetToolAsync(JsonElement arguments, CancellationToken ct)
+    {
+        return await _workbench.Generate3DAssetAsync(
+            jobId: GetStringArg(arguments, "jobId", "job_id") ?? string.Empty,
+            backend: GetStringArg(arguments, "backend") ?? "auto",
+            baseTemplateMeshPath: GetStringArg(arguments, "baseTemplateMeshPath", "base_template_mesh_path"),
+            blenderPythonScript: GetStringArg(arguments, "blenderPythonScript", "blender_python_script"),
+            sourceConceptImagePath: GetStringArg(arguments, "sourceConceptImagePath", "source_concept_image_path"),
+            albedoTexturePath: GetStringArg(arguments, "albedoTexturePath", "albedo_texture_path"),
+            localEndpoint: GetStringArg(arguments, "localEndpoint", "local_endpoint"),
+            autoSmartUv: GetBoolArg(arguments, "autoSmartUv", "auto_smart_uv") ?? true,
+            matchVanillaShading: GetBoolArg(arguments, "matchVanillaShading", "match_vanilla_shading") ?? true,
+            autoIngest: GetBoolArg(arguments, "autoIngest", "auto_ingest") ?? true,
+            useBlenderTurnaroundRender: GetBoolArg(arguments, "useBlenderTurnaroundRender", "use_blender_turnaround_render") ?? false,
+            allowToolDownload: GetBoolArg(arguments, "allowToolDownload", "allow_tool_download") ?? true,
+            targetPath: GetStringArg(arguments, "targetPath", "target_path"),
+            runnerPath: GetStringArg(arguments, "runnerPath", "runner_path"),
+            ct: ct).ConfigureAwait(false);
+    }
+
+    private async Task<string> ExecuteReviewAssetJobToolAsync(JsonElement arguments, CancellationToken ct)
+    {
+        return await _workbench.ReviewAssetJobAsync(
+            jobId: GetStringArg(arguments, "jobId", "job_id") ?? string.Empty,
+            reviewMode: GetStringArg(arguments, "reviewMode", "review_mode") ?? "auto",
+            decision: GetStringArg(arguments, "decision"),
+            candidateId: GetStringArg(arguments, "candidateId", "candidate_id"),
+            notes: GetStringArg(arguments, "notes"),
+            addApprovedToStyleReferences: GetBoolArg(arguments, "addApprovedToStyleReferences", "add_approved_to_style_references") ?? true,
+            timeoutSeconds: GetIntArg(arguments, "timeoutSeconds", "timeout_seconds") ?? 90,
+            targetPath: GetStringArg(arguments, "targetPath", "target_path"),
+            runnerPath: GetStringArg(arguments, "runnerPath", "runner_path"),
+            reviewId: GetStringArg(arguments, "reviewId", "review_id"),
+            humanConfirmedInChat: GetBoolArg(arguments, "humanConfirmedInChat", "human_confirmed_in_chat") ?? false,
+            ct: ct).ConfigureAwait(false);
+    }
+
+    private async Task<string> ExecutePromoteAssetToolAsync(JsonElement arguments, CancellationToken ct)
+    {
+        var injMode = ParseEnumArg(GetStringArg(arguments, "injectionMode", "injection_mode"), AssetInjectionMode.AddNew);
+        return await _workbench.PromoteAssetAsync(
+            jobId: GetStringArg(arguments, "jobId", "job_id") ?? string.Empty,
+            modProjectOrDirectory: GetStringArg(arguments, "modProjectOrDirectory", "mod_project_or_directory") ?? string.Empty,
+            candidateId: GetStringArg(arguments, "candidateId", "candidate_id"),
+            injectionMode: injMode,
+            replaceTargetAssetName: GetStringArg(arguments, "replaceTargetAssetName", "replace_target_asset_name"),
+            forceBypassQc: GetBoolArg(arguments, "forceBypassQc", "force_bypass_qc") ?? false,
+            targetPath: GetStringArg(arguments, "targetPath", "target_path"),
+            runnerPath: GetStringArg(arguments, "runnerPath", "runner_path"),
+            ct: ct).ConfigureAwait(false);
+    }
+
+    private static List<string> GetStringArrayArg(JsonElement arguments, params string[] propertyNames)
+    {
+        var list = new List<string>();
+        if (arguments.ValueKind != JsonValueKind.Object)
+        {
+            return list;
+        }
+
+        foreach (var name in propertyNames)
+        {
+            if (arguments.TryGetProperty(name, out var prop) && prop.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in prop.EnumerateArray())
+                {
+                    if (item.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(item.GetString()))
+                    {
+                        list.Add(item.GetString()!.Trim());
+                    }
+                }
+
+                break;
+            }
+        }
+
+        return list;
+    }
+
+    private static MeshTechnicalSpec? ParseMeshSpecArgs(JsonElement arguments, bool forceWhenKindIs3D)
+    {
+        float? scale = GetFloatArg(arguments, "targetScaleMeters", "target_scale_meters");
+        int? maxTris = GetIntArg(arguments, "maxTriangles", "max_triangles");
+        string? pivotStr = GetStringArg(arguments, "pivotPolicy", "pivot_policy");
+        bool? requireUvs = GetBoolArg(arguments, "requireUvs", "require_uvs");
+        bool? flipX = GetBoolArg(arguments, "flipHandednessX", "flip_handedness_x");
+        string? albedo = GetStringArg(arguments, "albedoTexturePath", "albedo_texture_path");
+        string? normal = GetStringArg(arguments, "normalMapPath", "normal_map_path");
+        string? rough = GetStringArg(arguments, "roughnessMapPath", "roughness_map_path");
+        string? shader = GetStringArg(arguments, "shaderHint", "shader_hint");
+        string? colorHex = GetStringArg(arguments, "baseColorHex", "base_color_hex");
+        float? metallic = GetFloatArg(arguments, "metallic");
+        float? smoothness = GetFloatArg(arguments, "smoothness");
+        bool? useBlender = GetBoolArg(arguments, "useBlenderCli", "use_blender_cli");
+
+        bool anyMeshArg = forceWhenKindIs3D ||
+                          scale.HasValue || maxTris.HasValue || pivotStr != null ||
+                          requireUvs.HasValue || flipX.HasValue || albedo != null ||
+                          normal != null || rough != null || shader != null ||
+                          colorHex != null || metallic.HasValue || smoothness.HasValue || useBlender.HasValue;
+
+        if (!anyMeshArg)
+        {
+            return null;
+        }
+
+        return new MeshTechnicalSpec(
+            TargetScaleMeters: scale ?? 1.0f,
+            MaxTriangles: maxTris ?? 25000,
+            RequireUvs: requireUvs ?? true,
+            FlipHandednessX: flipX ?? false,
+            PivotPolicy: ParseEnumArg(pivotStr, MeshPivotPolicy.BottomCenter),
+            AlbedoTexturePath: albedo,
+            NormalMapPath: normal,
+            RoughnessOrMaskMapPath: rough,
+            PreferredShaderHint: shader,
+            BaseColorHex: colorHex,
+            Metallic: metallic ?? 0f,
+            Smoothness: smoothness ?? 0.5f,
+            UseBlenderCliIfAvailable: useBlender ?? true);
+    }
+
+    private static TEnum ParseEnumArg<TEnum>(string? value, TEnum fallback) where TEnum : struct, Enum =>
+        !string.IsNullOrWhiteSpace(value) && Enum.TryParse<TEnum>(value.Trim(), ignoreCase: true, out var parsed)
+            ? parsed
+            : fallback;
 
     private async Task<string> ExecuteScaffoldToolAsync(JsonElement arguments, CancellationToken ct)
     {

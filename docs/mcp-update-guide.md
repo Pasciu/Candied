@@ -38,6 +38,11 @@ powershell -ExecutionPolicy Bypass -File .\setup.ps1
 
 *(If you already ran `.\check.ps1` and only want a fast republish, pass `-SkipTests`: `.\setup.ps1 -SkipTests`.)*
 
+### Automatic Antigravity Plugin Sync & Cross-Client Portability
+- **Step `[5/5]` in `setup.ps1`:** When `~/.gemini/config/plugins/candied` exists, `setup.ps1` automatically synchronizes the Antigravity bundle to v2.0 (`plugin.json`, `mcp_config.json` registering the server as `workbench` -> `candied_workbench`, always-on guardrails in `rules/AGENTS.md`, `skills/candied-modding/SKILL.md` synced from `MODDING.md`, and `README.md`).
+- **Cross-Client Guardrails (Claude Code / Codex / Cursor / Antigravity):** Universal modding and desktop-containment rules live inside `McpServer` (`initialize` `instructions`), [`AGENTS.md`](../AGENTS.md), [`MODDING.md`](../MODDING.md), and [`CLAUDE.md`](../CLAUDE.md), backed by `InteractiveDesktopGuard` (`WinSta0\Default` enforcement in both `HttpStudioHostClientAdapter` and `Candied.Studio`).
+- **Mandatory IDE Reload:** Because `setup.ps1` stops running `Candied.Agent` processes before publishing, always reload/reconnect the MCP server (e.g., `candied_workbench` in Antigravity) after running `setup.ps1`. Never fall back to CLI/PowerShell `game-launch`.
+
 ---
 
 ## 3. Deployment Matrix by Modified Module

@@ -11,6 +11,8 @@ public static class DependencyInjection
     {
         services.TryAddSingleton<IUnitySharedInspector, UnitySharedInspector>();
         services.TryAddSingleton<IUnityAssetPipeline, UnityAssetsPipelineCapability>();
+        services.TryAddSingleton<IUnityAssetSpecInspector, UnityAssetSpecInspector>();
+        services.TryAddSingleton<IUnityAssetManifestWriter, UnityAssetManifestWriter>();
         services.TryAddSingleton<IUnityRuntimeLogReader, BepInExRuntimeLogCapability>();
         services.TryAddSingleton<IUnityInputExtractor, UnityInputProfileExtractor>();
         return services;

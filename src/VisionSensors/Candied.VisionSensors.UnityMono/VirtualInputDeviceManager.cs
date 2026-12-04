@@ -145,13 +145,23 @@ public static class VirtualInputDeviceManager
         StateTracker.UpdateMouseState(screenX, screenY, 0, 0, frame);
 
         object? virtualMouse = EnsureVirtualDevicesReady(disablePhysicalDevices: true);
+        MakeAllVirtualDevicesCurrent();
         if (virtualMouse != null)
         {
             QueueMouseStateOnDevice(virtualMouse, new Vector2(screenX, screenY), 0, 0);
-            return true;
         }
 
-        return CapabilitiesDetector.HasLegacyInput;
+        if (_virtualKeyboardDevice != null)
+        {
+            QueueKeyboardStateOnDevice(_virtualKeyboardDevice);
+        }
+
+        if (_virtualGamepadDevice != null)
+        {
+            FlushGamepadStateToInputSystem();
+        }
+
+        return virtualMouse != null || CapabilitiesDetector.HasLegacyInput;
     }
 
     public static bool SetMouseState(float screenX, float screenY, ushort buttonsMask, ushort clickCount, int currentFrame = -1)
@@ -182,7 +192,7 @@ public static class VirtualInputDeviceManager
         }
 
         StateTracker.SetIsolated(false);
-        RestorePhysicalMouseCurrentIfAvailable();
+        RestorePhysicalDevicesCurrentIfAvailable();
     }
 
     public static bool SetKeyState(string keyName, bool isDown)
@@ -249,20 +259,23 @@ public static class VirtualInputDeviceManager
             if (_virtualMouseDevice != null)
             {
                 QueueMouseStateOnDevice(_virtualMouseDevice, new Vector2(lastX, lastY), 0, 0);
+                UnpairAndDisableVirtualDevice(_virtualMouseDevice);
             }
 
             if (_virtualKeyboardDevice != null)
             {
                 QueueKeyboardStateOnDevice(_virtualKeyboardDevice);
+                UnpairAndDisableVirtualDevice(_virtualKeyboardDevice);
             }
 
             if (_virtualGamepadDevice != null)
             {
                 FlushGamepadStateToInputSystem();
+                UnpairAndDisableVirtualDevice(_virtualGamepadDevice);
             }
 
             ReEnableAllPhysicalDevices();
-            RestorePhysicalMouseCurrentIfAvailable();
+            RestorePhysicalDevicesCurrentIfAvailable();
             return true;
         }
         catch
@@ -460,7 +473,12 @@ public static class VirtualInputDeviceManager
                         string.Equals(devName, VirtualKeyboardName, StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(devName, VirtualGamepadName, StringComparison.OrdinalIgnoreCase);
 
-                    if (!isCandiedDevice && (_mouseType?.IsInstanceOfType(dev) == true))
+                    bool isKnownPhysicalInputDevice =
+                        (_mouseType?.IsInstanceOfType(dev) == true) ||
+                        (_keyboardType?.IsInstanceOfType(dev) == true) ||
+                        (_gamepadType?.IsInstanceOfType(dev) == true);
+
+                    if (!isCandiedDevice && isKnownPhysicalInputDevice)
                     {
                         UnpairDeviceFromAllUsers(dev);
                         bool isEnabled = _deviceEnabledProperty != null && (bool)(_deviceEnabledProperty.GetValue(dev, null) ?? false);
@@ -481,6 +499,33 @@ public static class VirtualInputDeviceManager
         catch
         {
             return _mouseCurrentProperty?.GetValue(null, null);
+        }
+    }
+
+    private static void MakeAllVirtualDevicesCurrent()
+    {
+        if (_makeCurrentMethod == null) return;
+        foreach (object? dev in new[] { _virtualMouseDevice, _virtualKeyboardDevice, _virtualGamepadDevice })
+        {
+            if (dev == null) continue;
+            try { _makeCurrentMethod.Invoke(dev, null); } catch { }
+        }
+    }
+
+    private static void UnpairAndDisableVirtualDevice(object? device)
+    {
+        if (device == null) return;
+        UnpairDeviceFromAllUsers(device);
+        try
+        {
+            bool isEnabled = _deviceEnabledProperty != null && (bool)(_deviceEnabledProperty.GetValue(device, null) ?? false);
+            if (isEnabled && _disableDeviceMethod != null)
+            {
+                _disableDeviceMethod.Invoke(null, new object[] { device, false });
+            }
+        }
+        catch
+        {
         }
     }
 
@@ -525,18 +570,41 @@ public static class VirtualInputDeviceManager
         }
     }
 
-    private static void RestorePhysicalMouseCurrentIfAvailable()
+    public static void RestorePhysicalDevicesCurrentIfAvailable()
     {
-        if (_mouseType == null || _makeCurrentMethod == null || _devicesProperty?.GetValue(null, null) is not IEnumerable enumerable)
+        if (_makeCurrentMethod == null || _devicesProperty?.GetValue(null, null) is not IEnumerable enumerable)
         {
             return;
         }
 
+        var physicalDevices = new List<object>();
         foreach (object? dev in enumerable)
         {
-            if (dev == null) continue;
+            if (dev != null)
+            {
+                physicalDevices.Add(dev);
+            }
+        }
+
+        RestoreFirstPhysicalOfType(_mouseType, physicalDevices);
+        RestoreFirstPhysicalOfType(_keyboardType, physicalDevices);
+        RestoreFirstPhysicalOfType(_gamepadType, physicalDevices);
+    }
+
+    private static void RestoreFirstPhysicalOfType(Type? deviceType, List<object> devices)
+    {
+        if (deviceType == null || _makeCurrentMethod == null)
+        {
+            return;
+        }
+
+        foreach (object dev in devices)
+        {
             string devName = (_deviceNameProperty?.GetValue(dev, null) as string) ?? string.Empty;
-            if (_mouseType.IsInstanceOfType(dev) && !string.Equals(devName, VirtualMouseName, StringComparison.OrdinalIgnoreCase))
+            if (deviceType.IsInstanceOfType(dev) &&
+                !string.Equals(devName, VirtualMouseName, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(devName, VirtualKeyboardName, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(devName, VirtualGamepadName, StringComparison.OrdinalIgnoreCase))
             {
                 bool isEnabled = _deviceEnabledProperty == null || (bool)(_deviceEnabledProperty.GetValue(dev, null) ?? true);
                 if (isEnabled)
@@ -557,6 +625,8 @@ public static class VirtualInputDeviceManager
             {
                 _runInBackgroundProperty.SetValue(null, true, null);
             }
+
+            HostedWindowGuard.EnsureBackgroundBehaviorIgnoreFocus();
         }
         catch
         {

@@ -141,7 +141,7 @@ public static class WindowLaunchProfileBuilder
         {
             int w = Math.Max(320, width);
             int h = Math.Max(240, height);
-            string unityArgs = $"-parentHWND {containerHwnd.ToInt64()} -popupwindow -screen-fullscreen 0 -screen-width {w} -screen-height {h}";
+            string unityArgs = $"-parentHWND {containerHwnd.ToInt64()} -screen-fullscreen 0 -screen-width {w} -screen-height {h}";
             return string.IsNullOrWhiteSpace(spec.ExtraArguments)
                 ? unityArgs
                 : $"{unityArgs} {spec.ExtraArguments}";

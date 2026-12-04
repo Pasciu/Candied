@@ -160,6 +160,7 @@ public sealed class ControlProfileAndLaunchBuilderTests : IDisposable
         Assert.Equal("UnityWndClass", unitySpec.Value.WindowClassHint);
         string effectiveArgs = WindowLaunchProfileBuilder.BuildEffectiveArguments(unitySpec.Value, new IntPtr(12345), 1920, 1080);
         Assert.Contains("-parentHWND 12345", effectiveArgs);
+        Assert.DoesNotContain("-popupwindow", effectiveArgs);
         Assert.Contains("-screen-width 1920 -screen-height 1080", effectiveArgs);
     }
 

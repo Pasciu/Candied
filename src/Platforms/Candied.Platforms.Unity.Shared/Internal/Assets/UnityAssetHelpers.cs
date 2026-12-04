@@ -527,6 +527,318 @@ internal static class UnityMultiTypeAssetExtractor
         }
     }
 
+    public static ExtractedAssetInfo? ExtractMesh(
+        AssetsManager am,
+        AssetsFileInstance inst,
+        AssetFileInfo inf,
+        string outputDirectory,
+        bool disambiguateCollisions,
+        string containerName)
+    {
+        try
+        {
+            var baseField = am.GetBaseField(inst, inf);
+            string name = baseField["m_Name"].AsString;
+            if (string.IsNullOrWhiteSpace(name)) return null;
+
+            var vertexDataField = baseField["m_VertexData"];
+            if (vertexDataField.IsDummy) return null;
+
+            int vertexCount = !vertexDataField["m_VertexCount"].IsDummy ? vertexDataField["m_VertexCount"].AsInt : 0;
+            if (vertexCount <= 0) return null;
+
+            byte[] vertexBytes = ReadByteArrayField(vertexDataField["m_DataSize"]);
+            if (vertexBytes.Length == 0)
+            {
+                vertexBytes = TryReadExternalStreamData(inst, baseField["m_StreamData"]);
+            }
+
+            if (vertexBytes.Length == 0) return null;
+
+            var channels = new List<UnityVertexChannelInfo>();
+            foreach (var ch in GetArrayChildren(vertexDataField["m_Channels"]))
+            {
+                channels.Add(new UnityVertexChannelInfo(
+                    Stream: !ch["stream"].IsDummy ? ch["stream"].AsInt : 0,
+                    Offset: !ch["offset"].IsDummy ? ch["offset"].AsInt : 0,
+                    Format: !ch["format"].IsDummy ? ch["format"].AsInt : 0,
+                    Dimension: !ch["dimension"].IsDummy ? ch["dimension"].AsInt : 0));
+            }
+
+            byte[] indexBuffer = ReadByteArrayField(baseField["m_IndexBuffer"]);
+            int indexFormat = !baseField["m_IndexFormat"].IsDummy ? baseField["m_IndexFormat"].AsInt : 0;
+
+            var subMeshes = new List<UnitySubMeshSlice>();
+            foreach (var sm in GetArrayChildren(baseField["m_SubMeshes"]))
+            {
+                uint firstByte = !sm["firstByte"].IsDummy ? sm["firstByte"].AsUInt : 0u;
+                uint idxCount = !sm["indexCount"].IsDummy ? sm["indexCount"].AsUInt : 0u;
+                int topology = !sm["topology"].IsDummy ? sm["topology"].AsInt : 0;
+                subMeshes.Add(new UnitySubMeshSlice(firstByte, idxCount, topology));
+            }
+
+            var decoded = UnityMeshBinaryDecoder.DecodeMesh(
+                name,
+                vertexCount,
+                channels,
+                vertexBytes,
+                indexBuffer,
+                indexFormat,
+                subMeshes);
+
+            if (decoded.Positions.Count == 0 || decoded.Triangles.Count == 0) return null;
+
+            string objText = UnityMeshBinaryDecoder.WriteWavefrontObj(decoded);
+            string outPath = FileNameDisambiguator.GetDisambiguatedFilePath(
+                outputDirectory, name, "obj", inf.PathId, disambiguateCollisions);
+
+            string? dir = Path.GetDirectoryName(outPath);
+            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            File.WriteAllText(outPath, objText, Encoding.UTF8);
+            var fi = new FileInfo(outPath);
+            return new ExtractedAssetInfo(
+                name,
+                "Mesh",
+                outPath,
+                fi.Length,
+                decoded.Positions.Count,
+                decoded.Triangles.Count,
+                inf.PathId,
+                containerName);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static ExtractedAssetInfo? ExtractMaterial(
+        AssetsManager am,
+        AssetsFileInstance inst,
+        AssetFileInfo inf,
+        string outputDirectory,
+        bool disambiguateCollisions,
+        string containerName)
+    {
+        try
+        {
+            var baseField = am.GetBaseField(inst, inf);
+            string name = baseField["m_Name"].AsString;
+            if (string.IsNullOrWhiteSpace(name)) return null;
+
+            string shaderName = "Standard";
+            var shaderRef = baseField["m_Shader"];
+            if (!shaderRef.IsDummy)
+            {
+                var (_, _, shaderBase) = UnityCrossFileResolver.ResolveAsset(am, inst, shaderRef);
+                if (shaderBase != null)
+                {
+                    string? parsedName = !shaderBase["m_ParsedForm"].IsDummy && !shaderBase["m_ParsedForm"]["m_Name"].IsDummy
+                        ? shaderBase["m_ParsedForm"]["m_Name"].AsString
+                        : (!shaderBase["m_Name"].IsDummy ? shaderBase["m_Name"].AsString : null);
+                    if (!string.IsNullOrWhiteSpace(parsedName))
+                    {
+                        shaderName = parsedName;
+                    }
+                }
+            }
+
+            var savedProps = baseField["m_SavedProperties"];
+            var textures = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+            var floats = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+            var colors = new Dictionary<string, float[]>(StringComparer.OrdinalIgnoreCase);
+
+            if (!savedProps.IsDummy)
+            {
+                foreach (var pair in GetArrayChildren(savedProps["m_TexEnvs"]))
+                {
+                    string? key = pair["first"]?.AsString;
+                    if (string.IsNullOrWhiteSpace(key)) continue;
+                    var texEnv = pair["second"];
+                    var texRef = texEnv["m_Texture"];
+                    string? texName = null;
+                    if (!texRef.IsDummy)
+                    {
+                        var (_, _, texBase) = UnityCrossFileResolver.ResolveAsset(am, inst, texRef);
+                        if (texBase != null && !texBase["m_Name"].IsDummy)
+                        {
+                            texName = texBase["m_Name"].AsString;
+                        }
+                    }
+
+                    textures[key] = new
+                    {
+                        textureName = texName,
+                        scale = new[]
+                        {
+                            !texEnv["m_Scale"]["x"].IsDummy ? texEnv["m_Scale"]["x"].AsFloat : 1f,
+                            !texEnv["m_Scale"]["y"].IsDummy ? texEnv["m_Scale"]["y"].AsFloat : 1f
+                        },
+                        offset = new[]
+                        {
+                            !texEnv["m_Offset"]["x"].IsDummy ? texEnv["m_Offset"]["x"].AsFloat : 0f,
+                            !texEnv["m_Offset"]["y"].IsDummy ? texEnv["m_Offset"]["y"].AsFloat : 0f
+                        }
+                    };
+                }
+
+                foreach (var pair in GetArrayChildren(savedProps["m_Floats"]))
+                {
+                    string? key = pair["first"]?.AsString;
+                    if (!string.IsNullOrWhiteSpace(key) && !pair["second"].IsDummy)
+                    {
+                        floats[key] = pair["second"].AsFloat;
+                    }
+                }
+
+                foreach (var pair in GetArrayChildren(savedProps["m_Colors"]))
+                {
+                    string? key = pair["first"]?.AsString;
+                    var col = pair["second"];
+                    if (!string.IsNullOrWhiteSpace(key) && !col.IsDummy)
+                    {
+                        colors[key] =
+                        [
+                            !col["r"].IsDummy ? col["r"].AsFloat : 1f,
+                            !col["g"].IsDummy ? col["g"].AsFloat : 1f,
+                            !col["b"].IsDummy ? col["b"].AsFloat : 1f,
+                            !col["a"].IsDummy ? col["a"].AsFloat : 1f
+                        ];
+                    }
+                }
+            }
+
+            var payload = new
+            {
+                name,
+                shader = shaderName,
+                textures,
+                floats,
+                colors
+            };
+
+            string json = JsonSerializer.Serialize(payload, JsonOpts);
+            string outPath = FileNameDisambiguator.GetDisambiguatedFilePath(
+                outputDirectory, name, "json", inf.PathId, disambiguateCollisions);
+
+            string? dir = Path.GetDirectoryName(outPath);
+            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+            {
+                Directory.CreateDirectory(dir);
+            }
+
+            File.WriteAllText(outPath, json, Encoding.UTF8);
+            var fi = new FileInfo(outPath);
+            return new ExtractedAssetInfo(name, "Material", outPath, fi.Length, 0, 0, inf.PathId, containerName);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    internal static byte[] ReadByteArrayField(AssetTypeValueField field)
+    {
+        if (field == null || field.IsDummy)
+        {
+            return Array.Empty<byte>();
+        }
+
+        if (field.Value?.ValueType == AssetValueType.ByteArray)
+        {
+            return field.AsByteArray;
+        }
+
+        var innerArray = field["Array"];
+        if (innerArray != null && !innerArray.IsDummy)
+        {
+            if (innerArray.Value?.ValueType == AssetValueType.ByteArray)
+            {
+                return innerArray.AsByteArray;
+            }
+
+            if (innerArray.Children.Count > 0)
+            {
+                var bytes = new byte[innerArray.Children.Count];
+                for (int i = 0; i < innerArray.Children.Count; i++)
+                {
+                    bytes[i] = innerArray.Children[i].AsByte;
+                }
+
+                return bytes;
+            }
+        }
+
+        return Array.Empty<byte>();
+    }
+
+    internal static IReadOnlyList<AssetTypeValueField> GetArrayChildren(AssetTypeValueField arrayOrParent)
+    {
+        if (arrayOrParent == null || arrayOrParent.IsDummy)
+        {
+            return Array.Empty<AssetTypeValueField>();
+        }
+
+        var inner = arrayOrParent["Array"];
+        if (inner != null && !inner.IsDummy)
+        {
+            return inner.Children;
+        }
+
+        return arrayOrParent.Children;
+    }
+
+    private static byte[] TryReadExternalStreamData(AssetsFileInstance inst, AssetTypeValueField streamData)
+    {
+        if (streamData == null || streamData.IsDummy)
+        {
+            return Array.Empty<byte>();
+        }
+
+        uint size = !streamData["size"].IsDummy ? streamData["size"].AsUInt : 0u;
+        ulong offset = !streamData["offset"].IsDummy ? streamData["offset"].AsULong : 0ul;
+        string? relPath = !streamData["path"].IsDummy ? streamData["path"].AsString : null;
+        if (size == 0 || string.IsNullOrWhiteSpace(relPath))
+        {
+            return Array.Empty<byte>();
+        }
+
+        string fileName = Path.GetFileName(relPath);
+        string? baseDir = Path.GetDirectoryName(inst.path);
+        if (string.IsNullOrEmpty(baseDir))
+        {
+            return Array.Empty<byte>();
+        }
+
+        string candidate = Path.Combine(baseDir, fileName);
+        if (!File.Exists(candidate))
+        {
+            return Array.Empty<byte>();
+        }
+
+        using var fs = new FileStream(candidate, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        if (offset + size > (ulong)fs.Length)
+        {
+            return Array.Empty<byte>();
+        }
+
+        fs.Seek((long)offset, SeekOrigin.Begin);
+        var buf = new byte[size];
+        int totalRead = 0;
+        while (totalRead < buf.Length)
+        {
+            int read = fs.Read(buf, totalRead, buf.Length - totalRead);
+            if (read <= 0) break;
+            totalRead += read;
+        }
+
+        return totalRead == buf.Length ? buf : Array.Empty<byte>();
+    }
+
     private static string GuessTextExtension(byte[] bytes, string name)
     {
         if (Path.HasExtension(name))

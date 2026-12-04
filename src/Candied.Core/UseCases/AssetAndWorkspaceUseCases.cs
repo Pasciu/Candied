@@ -104,7 +104,9 @@ public sealed class DiscoverAssetsUseCase(
     }
 }
 
-public sealed class ExtractAssetsUseCase(ITargetPlatformRegistry platformRegistry)
+public sealed class ExtractAssetsUseCase(
+    ITargetPlatformRegistry platformRegistry,
+    IMeshReferenceRenderer? meshReferenceRenderer = null)
 {
     public async Task<Result<IReadOnlyList<ExtractedAssetInfo>, DomainError>> ExecuteAsync(
         string targetPath,
@@ -133,9 +135,51 @@ public sealed class ExtractAssetsUseCase(ITargetPlatformRegistry platformRegistr
             : customOutputDir;
 
         var extRes = await platform.AssetPipeline.ExtractAssetsAsync(target, filter, outputDir, ct).ConfigureAwait(false);
-        return extRes.IsSuccess
-            ? Result.Ok<IReadOnlyList<ExtractedAssetInfo>, DomainError>(extRes.Value)
-            : Result.Fail<IReadOnlyList<ExtractedAssetInfo>, DomainError>(extRes.Error);
+        if (extRes.IsFailure)
+        {
+            return Result.Fail<IReadOnlyList<ExtractedAssetInfo>, DomainError>(extRes.Error);
+        }
+
+        if (meshReferenceRenderer == null || extRes.Value.Count == 0)
+        {
+            return Result.Ok<IReadOnlyList<ExtractedAssetInfo>, DomainError>(extRes.Value);
+        }
+
+        var enriched = new List<ExtractedAssetInfo>(extRes.Value.Count);
+        foreach (var item in extRes.Value)
+        {
+            if (IsRenderableMeshPath(item.OutputFilePath))
+            {
+                string previewPath = BuildPreviewPath(item.OutputFilePath);
+                var renderRes = await meshReferenceRenderer.RenderMeshReferenceAsync(
+                    item.OutputFilePath,
+                    previewPath,
+                    ct: ct).ConfigureAwait(false);
+
+                enriched.Add(renderRes.IsSuccess
+                    ? item with { PreviewImagePath = renderRes.Value }
+                    : item);
+            }
+            else
+            {
+                enriched.Add(item);
+            }
+        }
+
+        return Result.Ok<IReadOnlyList<ExtractedAssetInfo>, DomainError>(enriched);
+    }
+
+    private static bool IsRenderableMeshPath(string path) =>
+        !string.IsNullOrWhiteSpace(path) &&
+        (path.EndsWith(".obj", StringComparison.OrdinalIgnoreCase) ||
+         path.EndsWith(".glb", StringComparison.OrdinalIgnoreCase));
+
+    private static string BuildPreviewPath(string meshPath)
+    {
+        int dotIdx = meshPath.LastIndexOf('.');
+        int slashIdx = Math.Max(meshPath.LastIndexOf('/'), meshPath.LastIndexOf('\\'));
+        string basePath = dotIdx > slashIdx ? meshPath[..dotIdx] : meshPath;
+        return $"{basePath}_preview.png";
     }
 }
 

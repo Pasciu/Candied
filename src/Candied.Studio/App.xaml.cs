@@ -5,6 +5,7 @@ using Candied.Studio.Services;
 using Candied.Studio.ViewModels;
 using Candied.Studio.Views;
 using Candied.Vision;
+using Candied.Vision.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Candied.Studio;
@@ -43,6 +44,15 @@ public partial class App : Application
         base.OnStartup(e);
 
         StudioLogger.Info($"Candied Studio starting up. CommandLine: '{Environment.CommandLine}'");
+
+        var desktopCheck = InteractiveDesktopGuard.ValidateCurrentDesktop();
+        if (desktopCheck.IsFailure)
+        {
+            StudioLogger.Fatal(desktopCheck.Error);
+            Console.Error.WriteLine(desktopCheck.Error);
+            Shutdown(2);
+            return;
+        }
 
         try
         {

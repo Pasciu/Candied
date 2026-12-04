@@ -22,7 +22,8 @@ public sealed record ExtractedAssetInfo(
     int Width,
     int Height,
     long AssetKey = 0,
-    string? SourceContainer = null
+    string? SourceContainer = null,
+    string? PreviewImagePath = null
 );
 
 public sealed record AssetDiscoveryFilter(

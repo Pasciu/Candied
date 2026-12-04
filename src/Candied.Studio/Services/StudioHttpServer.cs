@@ -178,6 +178,12 @@ internal sealed class StudioHttpServer : IDisposable
                 return;
             }
 
+            if (req.HttpMethod == "POST" && path == "/visual-review")
+            {
+                await HandlePostVisualReviewAsync(req, resp, ct).ConfigureAwait(false);
+                return;
+            }
+
             if (req.HttpMethod == "POST" && path == "/clip")
             {
                 await HandlePostClipAsync(req, resp, ct).ConfigureAwait(false);
@@ -226,7 +232,8 @@ internal sealed class StudioHttpServer : IDisposable
             targetWidth = _controller.TargetWidth,
             targetHeight = _controller.TargetHeight,
             panelWidth = _controller.LastPanelWidth,
-            panelHeight = _controller.LastPanelHeight
+            panelHeight = _controller.LastPanelHeight,
+            inputMode = _viewModel.InputMode
         };
 
         string json = JsonSerializer.Serialize(statusDto, JsonOptions);
@@ -315,7 +322,7 @@ internal sealed class StudioHttpServer : IDisposable
             }
 
             await _viewModel.ApplyLaunchSpecAsync(resolvedSpec);
-            await _viewModel.StartTargetAsync();
+            await _viewModel.StartTargetAsync(InputOwnershipMode.Agent);
         }).Task.Unwrap().ConfigureAwait(false);
 
         WriteCurrentSession();
@@ -403,14 +410,17 @@ internal sealed class StudioHttpServer : IDisposable
             return;
         }
 
-        if (_viewModel.IsHumanTaskActive)
+        if (!InputOwnershipPolicy.CanAgentDispatchInput(_viewModel.InputMode, _viewModel.IsHumanTaskActive))
         {
+            string reason = _viewModel.IsHumanTaskActive
+                ? "A Human Co-Pilot task is currently active in Candied Studio; physical controls belong exclusively to the user."
+                : "Input control is currently assigned to Human in Candied Studio. Switch Studio to 'Agente' mode (or call 'request-human-action' after finishing) before sending AI input.";
             var busyResp = new VisionInputResponse
             {
                 Success = false,
                 Channel = VisionConstants.ChannelPointer,
                 Action = "blocked",
-                Message = "A Human Co-Pilot task is currently active in Candied Studio; physical controls belong exclusively to the user."
+                Message = reason
             };
             byte[] busyBytes = Encoding.UTF8.GetBytes(JsonLite.Serialize(busyResp));
             resp.StatusCode = (int)HttpStatusCode.Conflict;
@@ -432,22 +442,9 @@ internal sealed class StudioHttpServer : IDisposable
         if (_viewModel.IsSensorConnected && !string.IsNullOrEmpty(baseUrl) && !string.IsNullOrEmpty(token))
         {
             var sensorRes = await _sensorClient.SendInputAsync(baseUrl, token, inputReq, ct).ConfigureAwait(false);
-            if (sensorRes.IsSuccess)
-            {
-                inputResp = sensorRes.Value;
-                if (string.Equals(inputReq.Action, "isolate", StringComparison.OrdinalIgnoreCase))
-                {
-                    Application.Current?.Dispatcher.Invoke(() => _viewModel.IsVirtualMouseIsolated = true);
-                }
-                else if (string.Equals(inputReq.Action, "release_isolation", StringComparison.OrdinalIgnoreCase))
-                {
-                    Application.Current?.Dispatcher.Invoke(() => _viewModel.IsVirtualMouseIsolated = false);
-                }
-            }
-            else
-            {
-                inputResp = _controller.DispatchBaseWindowInput(inputReq);
-            }
+            inputResp = sensorRes.IsSuccess
+                ? sensorRes.Value
+                : _controller.DispatchBaseWindowInput(inputReq);
         }
         else
         {
@@ -504,7 +501,8 @@ internal sealed class StudioHttpServer : IDisposable
             userNotes = result.UserNotes,
             screenshotsBase64 = b64List,
             activeVisionTier = result.ActiveVisionTier,
-            elapsedMs = result.ElapsedMs
+            elapsedMs = result.ElapsedMs,
+            requestId = result.RequestId
         };
 
         byte[] outBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(wireDto, JsonOptions));
@@ -575,6 +573,68 @@ internal sealed class StudioHttpServer : IDisposable
         await resp.OutputStream.WriteAsync(outBytes, ct).ConfigureAwait(false);
         resp.Close();
     }
+
+    private async Task HandlePostVisualReviewAsync(HttpListenerRequest req, HttpListenerResponse resp, CancellationToken ct)
+    {
+        using var reader = new StreamReader(req.InputStream, req.ContentEncoding);
+        string body = await reader.ReadToEndAsync(ct).ConfigureAwait(false);
+        var wireReq = JsonSerializer.Deserialize<VisualReviewWireRequestDto>(body, JsonOptions);
+
+        byte[] previewBytes = Array.Empty<byte>();
+        if (!string.IsNullOrWhiteSpace(wireReq?.PreviewImageBase64))
+        {
+            try
+            {
+                previewBytes = Convert.FromBase64String(wireReq.PreviewImageBase64);
+            }
+            catch
+            {
+            }
+        }
+
+        var choices = wireReq?.Choices != null && wireReq.Choices.Count > 0
+            ? wireReq.Choices
+            :
+            [
+                new VisualReviewChoice("approve", "Approva", IsPrimary: true),
+                new VisualReviewChoice("regenerate", "Rigenera", IsDestructive: true)
+            ];
+
+        var reviewRequest = new VisualReviewRequest(
+            Title: wireReq?.Title ?? "Revisione Asset",
+            Instructions: wireReq?.Instructions ?? "Esamina la griglia di confronto e scegli un candidato.",
+            SummaryLines: wireReq?.SummaryLines,
+            PreviewImagePng: previewBytes,
+            Choices: choices,
+            TimeoutSeconds: wireReq?.TimeoutSeconds ?? 90,
+            ReviewId: wireReq?.ReviewId);
+
+        Application.Current?.Dispatcher.Invoke(() =>
+        {
+            if (Application.Current.MainWindow is MainWindow mw)
+            {
+                mw.EnsureVisibleAndActive();
+            }
+        });
+
+        var result = await _viewModel.ExecuteVisualReviewAsync(reviewRequest, ct).ConfigureAwait(false);
+        byte[] outBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(result, JsonOptions));
+        resp.StatusCode = (int)HttpStatusCode.OK;
+        resp.ContentType = "application/json";
+        resp.ContentLength64 = outBytes.Length;
+        await resp.OutputStream.WriteAsync(outBytes, ct).ConfigureAwait(false);
+        resp.Close();
+    }
+
+    private sealed record VisualReviewWireRequestDto(
+        string? Title,
+        string? Instructions,
+        System.Collections.Generic.List<string>? SummaryLines,
+        string? PreviewImageBase64,
+        System.Collections.Generic.List<VisualReviewChoice>? Choices,
+        int TimeoutSeconds = 90,
+        string? ReviewId = null
+    );
 
     private void WriteCurrentSession()
     {

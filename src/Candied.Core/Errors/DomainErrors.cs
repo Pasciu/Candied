@@ -20,5 +20,7 @@ public sealed record ProcessManagementError(string Message, string? Detail = nul
 
 public sealed record AssetExtractionError(string Message, string? Detail = null) : DomainError(Message, Detail);
 
+public sealed record AssetSynthesisError(string Message, string? Detail = null, string? SuggestedAction = null) : DomainError(Message, Detail);
+
 public sealed record UnsupportedCapabilityError(string PlatformId, string CapabilityName)
     : DomainError($"Platform '{PlatformId}' does not support capability '{CapabilityName}'.");

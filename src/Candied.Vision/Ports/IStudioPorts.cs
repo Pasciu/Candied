@@ -25,6 +25,7 @@ public interface IStudioHostClient
     Task<Result<VisionFrame, VisionError>> CaptureScreenshotAsync(CancellationToken ct = default);
     Task<Result<VisionInputResponse, VisionError>> SendInputAsync(VisionInputRequest request, CancellationToken ct = default);
     Task<Result<HumanTaskResult, VisionError>> RequestHumanActionAsync(HumanTaskRequest request, CancellationToken ct = default);
+    Task<Result<VisualReviewResult, VisionError>> RequestVisualReviewAsync(VisualReviewRequest request, CancellationToken ct = default);
     Task<Result<ClipCaptureResult, VisionError>> CaptureClipAsync(ClipCaptureRequest request, CancellationToken ct = default);
 }
 

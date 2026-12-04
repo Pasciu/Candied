@@ -26,6 +26,7 @@ internal sealed class GenericTargetPlatform : ITargetPlatform
     public IEnvironmentSetupCapability? EnvironmentSetup => null;
     public ICodeKnowledgeCapability? CodeKnowledge => null;
     public IAssetPipelineCapability? AssetPipeline => null;
+    public IAssetIntegrationCapability? AssetIntegration => null;
     public IModWorkspaceCapability? ModWorkspace => null;
     public IRuntimeLogCapability? RuntimeLogs => _logCapability;
 

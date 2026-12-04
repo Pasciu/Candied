@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Candied.Agent.Mcp;
+using Candied.Assets;
 using Candied.Infrastructure;
 using Candied.Platforms.Unity.Mono;
 using Candied.Vision;
@@ -19,8 +20,9 @@ public static class Program
     {
         var services = new ServiceCollection();
 
-        // 1. Core + Shared Agnostic Infrastructure
+        // 1. Core + Shared Agnostic Infrastructure + Asset Synthesis
         services.AddCandiedCoreAndInfrastructure();
+        services.AddCandiedAssetSynthesis();
 
         // 2. Universal 2-Tier Vision & 3-Channel Input Infrastructure
         services.AddVisionInfrastructure();
@@ -455,6 +457,7 @@ public static class Program
           logs [logFilePath]                     Read structured runtime logs
 
         Vision & Input Commands (2-Tier Host + 3-Channel Controls):
+          (Note: 'game-launch' requires the interactive Windows desktop WinSta0\Default and is intended for MCP clients or direct human terminals—AI agents must invoke it via MCP, never from a sandboxed shell.)
           game-launch [targetPath] [--runner R]  Launch & embed game or Emulator+ROM in Candied Studio
           game-close                             Stop hosted window in Candied Studio
           recent-targets                         List recently launched targets
